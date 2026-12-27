@@ -1,0 +1,258 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidBusinessProfile(data) {
+      return data.ownerId is string && isValidId(data.ownerId) &&
+             data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 140 &&
+             data.currency == 'INR' &&
+             data.dateFormat == 'DD-MM-YYYY' &&
+             data.language in ['en', 'gu', 'hi'] &&
+             data.theme in ['light', 'dark'] &&
+             data.nextWorkerNumber is int && data.nextWorkerNumber >= 1 && data.nextWorkerNumber <= 1000000 &&
+             data.nextTxNumber is int && data.nextTxNumber >= 1 && data.nextTxNumber <= 10000000 &&
+             data.autoBackupFrequency in ['off', 'once', 'daily', 'weekly', 'weekend'] &&
+             isOptString(data, 'ownerEmail', 180) &&
+             isOptString(data, 'ownerName', 120) &&
+             isOptString(data, 'mobile', 25) &&
+             isOptString(data, 'address', 300) &&
+             isOptString(data, 'village', 100) &&
+             isOptString(data, 'district', 100) &&
+             isOptString(data, 'state', 100) &&
+             isOptString(data, 'pinCode', 12) &&
+             isOptString(data, 'pdfFooterNote', 400) &&
+             isOptString(data, 'whatsappTemplate', 600) &&
+             isOptString(data, 'backupDays', 60) &&
+             isOptString(data, 'lastBackupAt', 60) &&
+             isOptString(data, 'lastBackupFileName', 180);
+    }
+
+    function isValidWorker(data) {
+      return data.ownerId is string && isValidId(data.ownerId) &&
+             data.workerCode is string && data.workerCode.size() >= 3 && data.workerCode.size() <= 24 && data.workerCode.matches('^[A-Z0-9\\-]+$') &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+             data.mobile is string && data.mobile.size() <= 25 &&
+             data.village is string && data.village.size() >= 1 && data.village.size() <= 100 &&
+             data.openingBalancePaise is int &&
+             data.totalCreditPaise is int && data.totalCreditPaise >= 0 &&
+             data.totalDebitPaise is int && data.totalDebitPaise >= 0 &&
+             data.totalPaymentsPaise is int && data.totalPaymentsPaise >= 0 &&
+             data.outstandingBalancePaise is int &&
+             data.transactionCount is int && data.transactionCount >= 0 &&
+             data.status in ['active', 'inactive'] &&
+             isOptString(data, 'fatherOrHusbandName', 120) &&
+             isOptString(data, 'address', 300) &&
+             isOptString(data, 'district', 100) &&
+             isOptString(data, 'state', 100) &&
+             isOptString(data, 'pinCode', 12) &&
+             isOptString(data, 'joiningDate', 20) &&
+             isOptString(data, 'workType', 80) &&
+             isOptString(data, 'notes', 600) &&
+             isOptString(data, 'lastTransactionDate', 20);
+    }
+
+    function isValidTransaction(data) {
+      return data.ownerId is string && isValidId(data.ownerId) &&
+             data.txCode is string && data.txCode.size() >= 3 && data.txCode.size() <= 32 && data.txCode.matches('^[A-Z0-9\\-]+$') &&
+             data.workerId is string && isValidId(data.workerId) &&
+             data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120 &&
+             data.workerCode is string && data.workerCode.size() >= 3 && data.workerCode.size() <= 24 &&
+             data.type in ['CREDIT', 'DEBIT', 'PAYMENT'] &&
+             data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 99999999999 &&
+             data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
+             data.paymentMethod in ['', 'Cash', 'UPI', 'Bank Transfer', 'Other'] &&
+             data.status in ['active', 'reversed'] &&
+             isOptString(data, 'workerVillage', 100) &&
+             isOptString(data, 'time', 8) &&
+             isOptString(data, 'workDetails', 300) &&
+             isOptString(data, 'referenceNumber', 80) &&
+             isOptString(data, 'notes', 500) &&
+             isOptString(data, 'reversalReason', 240) &&
+             isOptString(data, 'clientRequestId', 100) &&
+             isOptString(data, 'createdBy', 180) &&
+             isOptString(data, 'updatedBy', 180);
+    }
+
+    function isValidAuditLog(data) {
+      return data.ownerId is string && isValidId(data.ownerId) &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
+             data.entityType in ['worker', 'transaction', 'backup', 'settings'] &&
+             data.entityId is string && data.entityId.size() <= 128 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 320 &&
+             data.actorUid is string && isValidId(data.actorUid) &&
+             isOptString(data, 'previousSnapshot', 2000) &&
+             isOptString(data, 'newSnapshot', 2000) &&
+             isOptString(data, 'actorEmail', 180);
+    }
+
+    function isValidBackupRecord(data) {
+      return data.ownerId is string && isValidId(data.ownerId) &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+             data.format == 'json' &&
+             data.encrypted is bool &&
+             data.workerCount is int && data.workerCount >= 0 &&
+             data.transactionCount is int && data.transactionCount >= 0 &&
+             data.status in ['success', 'failed'] &&
+             isOptString(data, 'checksum', 128) &&
+             isOptString(data, 'errorMessage', 400);
+    }
+
+    // --- Collection Rules (strict per-user tenant isolation) ---
+    match /users/{ownerId} {
+      allow read, write: if false;
+
+      match /profile/main {
+        allow get: if isOwner(ownerId);
+        allow list: if false;
+
+        allow create: if isOwner(ownerId) &&
+                         isValidId(ownerId) &&
+                         incoming().ownerId == request.auth.uid &&
+                         incoming().keys().hasAll(['ownerId', 'businessName', 'currency', 'dateFormat', 'language', 'theme', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'currency', 'dateFormat', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'lastBackupAt', 'lastBackupFileName', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidBusinessProfile(incoming());
+
+        allow update: if isOwner(ownerId) &&
+                         isValidBusinessProfile(incoming()) &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'lastBackupAt', 'lastBackupFileName', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /workers/{workerId} {
+        allow get: if isOwner(ownerId) && isValidId(workerId);
+        allow list: if isOwner(ownerId);
+
+        allow create: if isOwner(ownerId) &&
+                         isValidId(workerId) &&
+                         incoming().ownerId == request.auth.uid &&
+                         incoming().keys().hasAll(['ownerId', 'workerCode', 'fullName', 'mobile', 'village', 'openingBalancePaise', 'totalCreditPaise', 'totalDebitPaise', 'totalPaymentsPaise', 'outstandingBalancePaise', 'transactionCount', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'workerCode', 'fullName', 'mobile', 'village', 'fatherOrHusbandName', 'address', 'district', 'state', 'pinCode', 'joiningDate', 'workType', 'notes', 'openingBalancePaise', 'totalCreditPaise', 'totalDebitPaise', 'totalPaymentsPaise', 'outstandingBalancePaise', 'transactionCount', 'lastTransactionDate', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidWorker(incoming());
+
+        allow update: if isOwner(ownerId) &&
+                         isValidId(workerId) &&
+                         isValidWorker(incoming()) &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().workerCode == existing().workerCode &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'mobile', 'village', 'fatherOrHusbandName', 'address', 'district', 'state', 'pinCode', 'joiningDate', 'workType', 'notes', 'openingBalancePaise', 'totalCreditPaise', 'totalDebitPaise', 'totalPaymentsPaise', 'outstandingBalancePaise', 'transactionCount', 'lastTransactionDate', 'status', 'updatedAt']);
+
+        allow delete: if isOwner(ownerId) &&
+                         isValidId(workerId) &&
+                         existing().transactionCount == 0;
+      }
+
+      match /transactions/{txId} {
+        allow get: if isOwner(ownerId) && isValidId(txId);
+        allow list: if isOwner(ownerId);
+
+        allow create: if isOwner(ownerId) &&
+                         isValidId(txId) &&
+                         incoming().ownerId == request.auth.uid &&
+                         incoming().keys().hasAll(['ownerId', 'txCode', 'workerId', 'workerName', 'workerCode', 'type', 'amountPaise', 'date', 'description', 'paymentMethod', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'txCode', 'workerId', 'workerName', 'workerCode', 'workerVillage', 'type', 'amountPaise', 'date', 'time', 'description', 'workDetails', 'paymentMethod', 'referenceNumber', 'notes', 'status', 'reversalReason', 'clientRequestId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidTransaction(incoming()) &&
+                         incoming().status == 'active' &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/workers/$(incoming().workerId));
+
+        // Terminal state lock: reversed transactions cannot be updated afterward
+        allow update: if isOwner(ownerId) &&
+                         isValidId(txId) &&
+                         isValidTransaction(incoming()) &&
+                         existing().status == 'active' &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().txCode == existing().txCode &&
+                         incoming().workerId == existing().workerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (
+                           (incoming().status == 'active' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amountPaise', 'date', 'time', 'description', 'workDetails', 'paymentMethod', 'referenceNumber', 'notes', 'workerName', 'workerVillage', 'updatedBy', 'updatedAt'])) ||
+                           (incoming().status == 'reversed' &&
+                            incoming().reversalReason is string && incoming().reversalReason.size() >= 1 && incoming().reversalReason.size() <= 240 &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedBy', 'updatedAt']))
+                         );
+
+        allow delete: if false;
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isOwner(ownerId) && isValidId(logId);
+        allow list: if isOwner(ownerId);
+
+        allow create: if isOwner(ownerId) &&
+                         isValidId(logId) &&
+                         incoming().ownerId == request.auth.uid &&
+                         incoming().actorUid == request.auth.uid &&
+                         incoming().keys().hasAll(['ownerId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'action', 'entityType', 'entityId', 'summary', 'previousSnapshot', 'newSnapshot', 'actorUid', 'actorEmail', 'createdAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidAuditLog(incoming());
+
+        allow update, delete: if false;
+      }
+
+      match /backupHistory/{backupId} {
+        allow get: if isOwner(ownerId) && isValidId(backupId);
+        allow list: if isOwner(ownerId);
+
+        allow create: if isOwner(ownerId) &&
+                         isValidId(backupId) &&
+                         incoming().ownerId == request.auth.uid &&
+                         incoming().keys().hasAll(['ownerId', 'fileName', 'format', 'encrypted', 'workerCount', 'transactionCount', 'status', 'createdAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'fileName', 'format', 'encrypted', 'workerCount', 'transactionCount', 'checksum', 'status', 'errorMessage', 'createdAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidBackupRecord(incoming());
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

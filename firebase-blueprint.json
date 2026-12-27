@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "BusinessProfile": {
+      "title": "BusinessProfile",
+      "description": "Owner business profile, numbering counters, UI preferences, and backup metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "businessName": { "type": "string" },
+        "mobile": { "type": "string" },
+        "address": { "type": "string" },
+        "village": { "type": "string" },
+        "district": { "type": "string" },
+        "state": { "type": "string" },
+        "pinCode": { "type": "string" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "dateFormat": { "type": "string", "enum": ["DD-MM-YYYY"] },
+        "language": { "type": "string", "enum": ["en", "gu", "hi"] },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "pdfFooterNote": { "type": "string" },
+        "whatsappTemplate": { "type": "string" },
+        "nextWorkerNumber": { "type": "integer" },
+        "nextTxNumber": { "type": "integer" },
+        "autoBackupFrequency": { "type": "string", "enum": ["off", "once", "daily", "weekly", "weekend"] },
+        "backupDays": { "type": "string" },
+        "lastBackupAt": { "type": "string" },
+        "lastBackupFileName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "businessName", "currency", "dateFormat", "language", "theme", "nextWorkerNumber", "nextTxNumber", "autoBackupFrequency", "createdAt", "updatedAt"]
+    },
+    "Worker": {
+      "title": "Worker",
+      "description": "Worker ledger account with integer-paise balance rollups.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "workerCode": { "type": "string" },
+        "fullName": { "type": "string" },
+        "mobile": { "type": "string" },
+        "village": { "type": "string" },
+        "fatherOrHusbandName": { "type": "string" },
+        "address": { "type": "string" },
+        "district": { "type": "string" },
+        "state": { "type": "string" },
+        "pinCode": { "type": "string" },
+        "joiningDate": { "type": "string" },
+        "workType": { "type": "string" },
+        "notes": { "type": "string" },
+        "openingBalancePaise": { "type": "integer" },
+        "totalCreditPaise": { "type": "integer" },
+        "totalDebitPaise": { "type": "integer" },
+        "totalPaymentsPaise": { "type": "integer" },
+        "outstandingBalancePaise": { "type": "integer" },
+        "transactionCount": { "type": "integer" },
+        "lastTransactionDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "workerCode", "fullName", "mobile", "village", "openingBalancePaise", "totalCreditPaise", "totalDebitPaise", "totalPaymentsPaise", "outstandingBalancePaise", "transactionCount", "status", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Financial ledger transaction stored in positive integer paise.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "txCode": { "type": "string" },
+        "workerId": { "type": "string" },
+        "workerName": { "type": "string" },
+        "workerCode": { "type": "string" },
+        "workerVillage": { "type": "string" },
+        "type": { "type": "string", "enum": ["CREDIT", "DEBIT", "PAYMENT"] },
+        "amountPaise": { "type": "integer" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "description": { "type": "string" },
+        "workDetails": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["", "Cash", "UPI", "Bank Transfer", "Other"] },
+        "referenceNumber": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "reversed"] },
+        "reversalReason": { "type": "string" },
+        "clientRequestId": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "txCode", "workerId", "workerName", "workerCode", "type", "amountPaise", "date", "description", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only audit trail for worker, transaction, backup, and settings events.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string", "enum": ["worker", "transaction", "backup", "settings"] },
+        "entityId": { "type": "string" },
+        "summary": { "type": "string" },
+        "previousSnapshot": { "type": "string" },
+        "newSnapshot": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "action", "entityType", "entityId", "summary", "actorUid", "createdAt"]
+    },
+    "BackupRecord": {
+      "title": "BackupRecord",
+      "description": "Metadata record of each encrypted or plain JSON backup export attempt.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "fileName": { "type": "string" },
+        "format": { "type": "string", "enum": ["json"] },
+        "encrypted": { "type": "boolean" },
+        "workerCount": { "type": "integer" },
+        "transactionCount": { "type": "integer" },
+        "checksum": { "type": "string" },
+        "status": { "type": "string", "enum": ["success", "failed"] },
+        "errorMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "fileName", "format", "encrypted", "workerCount", "transactionCount", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{ownerId}/profile/main": {
+      "schema": { "$ref": "#/entities/BusinessProfile" },
+      "description": "Owner business profile and preferences."
+    },
+    "/users/{ownerId}/workers/{workerId}": {
+      "schema": { "$ref": "#/entities/Worker" },
+      "description": "Worker accounts belonging to the owner."
+    },
+    "/users/{ownerId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Financial ledger transactions in integer paise."
+    },
+    "/users/{ownerId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only audit logs."
+    },
+    "/users/{ownerId}/backupHistory/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupRecord" },
+      "description": "JSON backup export history metadata."
+    }
+  }
+}

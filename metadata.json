@@ -1,0 +1,6 @@
+{
+  "name": "Bharat Hisab",
+  "description": "Worker hisab and financial ledger management app for Bharat Traders with Google sign-in, offline support, A4 PDF statements, WhatsApp sharing, encrypted backups, reports, and an AI ledger assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
