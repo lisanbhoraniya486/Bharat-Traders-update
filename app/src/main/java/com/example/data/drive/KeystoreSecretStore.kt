@@ -12,7 +12,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware/OS Keystore-backed AES-256-GCM store for keeping the user's optional
- * Mode B automatic Drive backup passphrase encrypted at rest (never stored in plaintext).
+ * Mode B automatic Drive backup passphrase encrypted at rest (never stored in plaintext),
+ * plus cached single-file Drive metadata and auto-update-on-change preference.
  */
 object KeystoreSecretStore {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -22,6 +23,9 @@ object KeystoreSecretStore {
     private const val KEY_IV = "enc_passphrase_iv"
     private const val KEY_DRIVE_ENABLED = "auto_drive_enabled"
     private const val KEY_DRIVE_FREQ = "auto_drive_frequency"
+    private const val KEY_DRIVE_AUTO_ON_CHANGE = "auto_drive_on_change"
+    private const val KEY_DRIVE_FILE_ID = "drive_single_file_id"
+    private const val KEY_DRIVE_FOLDER_ID = "drive_folder_id"
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -86,4 +90,37 @@ object KeystoreSecretStore {
     fun getAutoDriveFrequency(context: Context): String =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_DRIVE_FREQ, "off") ?: "off"
+
+    fun setAutoBackupOnChange(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DRIVE_AUTO_ON_CHANGE, enabled)
+            .apply()
+    }
+
+    fun isAutoBackupOnChangeEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DRIVE_AUTO_ON_CHANGE, true)
+
+    fun saveDriveBackupFileId(context: Context, fileId: String) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DRIVE_FILE_ID, fileId.trim())
+            .apply()
+    }
+
+    fun loadDriveBackupFileId(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_DRIVE_FILE_ID, "") ?: ""
+
+    fun saveDriveFolderId(context: Context, folderId: String) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DRIVE_FOLDER_ID, folderId.trim())
+            .apply()
+    }
+
+    fun loadDriveFolderId(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_DRIVE_FOLDER_ID, "") ?: ""
 }

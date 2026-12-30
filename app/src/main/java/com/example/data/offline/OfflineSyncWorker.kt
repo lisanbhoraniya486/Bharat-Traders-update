@@ -34,11 +34,19 @@ class OfflineSyncWorker(
 
         return try {
             val workers = db.collection("users").document(user.uid).collection("workers")
+                .whereEqualTo("ownerId", user.uid)
                 .get().await()
-                .toObjects(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .documents.mapNotNull { doc ->
+                    doc.toObject(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                }
             val txs = db.collection("users").document(user.uid).collection("transactions")
+                .whereEqualTo("ownerId", user.uid)
                 .get().await()
-                .toObjects(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .documents.mapNotNull { doc ->
+                    doc.toObject(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                }
 
             val syncRepo = OfflineSyncRepository(
                 dao = dao,

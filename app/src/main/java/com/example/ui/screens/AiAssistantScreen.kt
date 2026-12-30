@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Check
@@ -46,6 +50,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,6 +86,7 @@ import com.example.data.model.AiMessage
 import com.example.data.model.AiPendingAction
 import com.example.data.model.AppLanguage
 import com.example.data.util.MoneyUtil
+import com.example.ui.components.AiSpeechHelper
 import com.example.ui.components.BalanceText
 import com.example.ui.components.TxTypeBadge
 import com.example.ui.theme.Forest800
@@ -96,6 +102,8 @@ fun AiAssistantScreen(
     isThinking: Boolean,
     busyActionId: String?,
     lang: AppLanguage,
+    autoSpeak: Boolean = true,
+    onToggleAutoSpeak: (Boolean) -> Unit = {},
     onSendMessage: (String) -> Unit,
     onClearChat: () -> Unit,
     onConfirmAction: (String, AiPendingAction) -> Unit,
@@ -109,6 +117,78 @@ fun AiAssistantScreen(
     var voiceLang by remember { mutableStateOf(lang) }
     var isListening by remember { mutableStateOf(false) }
     var voiceError by remember { mutableStateOf<String?>(null) }
+    var ttsReady by remember { mutableStateOf(false) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    var lastSpokenMsgId by remember { mutableStateOf(messages.lastOrNull { !it.isUser }?.id) }
+    var ttsRef by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    DisposableEffect(context) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        speakingMessageId = utteranceId
+                    }
+                    override fun onDone(utteranceId: String?) {
+                        if (speakingMessageId == utteranceId) speakingMessageId = null
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (speakingMessageId == utteranceId) speakingMessageId = null
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (speakingMessageId == utteranceId) speakingMessageId = null
+                    }
+                })
+                ttsReady = true
+            }
+        }
+        ttsRef = engine
+        onDispose {
+            try {
+                engine?.stop()
+                engine?.shutdown()
+            } catch (_: Exception) {}
+            ttsRef = null
+            ttsReady = false
+            speakingMessageId = null
+        }
+    }
+
+    fun stopSpeaking() {
+        try { ttsRef?.stop() } catch (_: Exception) {}
+        speakingMessageId = null
+    }
+
+    fun speakMessage(msg: AiMessage) {
+        val tts = ttsRef
+        if (tts == null || !ttsReady) {
+            voiceError = "Text-to-Speech engine is initializing..."
+            return
+        }
+        val clean = AiSpeechHelper.cleanTextForSpeech(msg.content)
+        if (clean.isBlank()) return
+        val targetLocale = AiSpeechHelper.localeForLanguage(voiceLang)
+        val langResult = tts.setLanguage(targetLocale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts.setLanguage(AiSpeechHelper.localeForLanguage(AppLanguage.EN))
+        }
+        tts.setSpeechRate(0.95f)
+        speakingMessageId = msg.id
+        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, msg.id)
+    }
+
+    // Automatically speak newly arrived AI replies when Auto-Speak is enabled
+    LaunchedEffect(messages.size, ttsReady, autoSpeak) {
+        val latest = messages.lastOrNull() ?: return@LaunchedEffect
+        if (!latest.isUser && !latest.isError && latest.id != lastSpokenMsgId) {
+            lastSpokenMsgId = latest.id
+            if (autoSpeak && ttsReady) {
+                speakMessage(latest)
+            }
+        }
+    }
 
     val speechRecognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -140,6 +220,7 @@ fun AiAssistantScreen(
     }
 
     fun startListening() {
+        stopSpeaking()
         val sr = speechRecognizer ?: run { voiceError = tr(lang, "aiMicUnsupported"); return }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -191,9 +272,31 @@ fun AiAssistantScreen(
                         )
                     }
                 }
-                if (messages.isNotEmpty()) {
-                    IconButton(onClick = onClearChat, modifier = Modifier.testTag("ai_clear_chat")) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = tr(lang, "aiClearChat"), tint = palette.muted)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val next = !autoSpeak
+                            if (!next) stopSpeaking()
+                            onToggleAutoSpeak(next)
+                        },
+                        modifier = Modifier.testTag("ai_autospeak_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (autoSpeak) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = if (autoSpeak) "Mute AI voice replies" else "Enable AI voice replies",
+                            tint = if (autoSpeak) palette.forestPrimary else palette.muted
+                        )
+                    }
+                    if (messages.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                stopSpeaking()
+                                onClearChat()
+                            },
+                            modifier = Modifier.testTag("ai_clear_chat")
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = tr(lang, "aiClearChat"), tint = palette.muted)
+                        }
                     }
                 }
             }
@@ -255,6 +358,10 @@ fun AiAssistantScreen(
                     msg = msg,
                     lang = lang,
                     busyActionId = busyActionId,
+                    isSpeaking = speakingMessageId == msg.id,
+                    onToggleSpeak = {
+                        if (speakingMessageId == msg.id) stopSpeaking() else speakMessage(msg)
+                    },
                     onPickChoice = { choice -> onSendMessage("Use worker ${choice.fullName} (${choice.workerCode})") },
                     onConfirmAction = { act -> onConfirmAction(msg.id, act) },
                     onCancelAction = { actId -> onCancelAction(msg.id, actId) },
@@ -355,6 +462,8 @@ private fun AiMessageBubble(
     msg: AiMessage,
     lang: AppLanguage,
     busyActionId: String?,
+    isSpeaking: Boolean,
+    onToggleSpeak: () -> Unit,
     onPickChoice: (com.example.data.model.AiWorkerChoice) -> Unit,
     onConfirmAction: (AiPendingAction) -> Unit,
     onCancelAction: (String) -> Unit,
@@ -399,11 +508,30 @@ private fun AiMessageBubble(
                         }
                     }
                 }
-                Text(
-                    text = listOfNotNull(msg.dataPeriod, msg.timestamp).filter { it.isNotBlank() }.joinToString(" • "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (msg.isUser) Gold300 else palette.subtle
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = listOfNotNull(msg.dataPeriod, msg.timestamp).filter { it.isNotBlank() }.joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (msg.isUser) Gold300 else palette.subtle
+                    )
+                    if (!msg.isUser && !msg.isError) {
+                        IconButton(
+                            onClick = onToggleSpeak,
+                            modifier = Modifier.testTag("ai_msg_speak_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = if (isSpeaking) "Stop speaking" else "Listen to answer",
+                                tint = if (isSpeaking) palette.danger else palette.forestPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 

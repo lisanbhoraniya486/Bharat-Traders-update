@@ -3,6 +3,7 @@ package com.example.data.util
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -18,6 +19,7 @@ class PreferencesStore(private val context: Context) {
     private val keyLang = stringPreferencesKey("app_language")
     private val keyTheme = stringPreferencesKey("app_theme")
     private val keyAiBtnY = floatPreferencesKey("ai_button_y_fraction")
+    private val keyAiAutoSpeak = booleanPreferencesKey("ai_auto_speak_enabled")
 
     val languageFlow: Flow<AppLanguage> = context.bharatDataStore.data.map { prefs ->
         AppLanguage.fromCode(prefs[keyLang])
@@ -31,6 +33,10 @@ class PreferencesStore(private val context: Context) {
         prefs[keyAiBtnY] ?: 0.72f
     }
 
+    val aiAutoSpeakFlow: Flow<Boolean> = context.bharatDataStore.data.map { prefs ->
+        prefs[keyAiAutoSpeak] ?: true
+    }
+
     suspend fun saveLanguage(lang: AppLanguage) {
         context.bharatDataStore.edit { it[keyLang] = lang.code }
     }
@@ -41,5 +47,9 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun saveAiButtonYFraction(fraction: Float) {
         context.bharatDataStore.edit { it[keyAiBtnY] = fraction.coerceIn(0.15f, 0.85f) }
+    }
+
+    suspend fun saveAiAutoSpeak(enabled: Boolean) {
+        context.bharatDataStore.edit { it[keyAiAutoSpeak] = enabled }
     }
 }

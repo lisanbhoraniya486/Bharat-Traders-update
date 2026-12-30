@@ -14,16 +14,41 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import java.io.File
 
 private const val TAG = "AiAccountantRepo"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val MAX_TOOL_ROUNDS = 8
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
 
 /**
  * Full-Power Bharat AI Accountant powered by native Gemini Function Calling
@@ -72,6 +97,21 @@ STRICT OPERATING RULES:
         """.trimIndent()
     }
 
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
     suspend fun askAccountant(
         userMessage: String,
         lang: AppLanguage,
@@ -85,9 +125,11 @@ STRICT OPERATING RULES:
         val systemText = buildSystemPrompt(lang, profile.businessName.ifBlank { "BHARAT TRADERS" })
         val tools = listOf(Tool.functionDeclarations(AiToolSchemas.allDeclarations()))
 
-        return try {
-            runWithModel(
+        try {
+            return runWithModel(
                 modelName = PRIMARY_MODEL,
+                thinkingLevel = ThinkingLevel.LOW,
+                timeoutMs = PRIMARY_TIMEOUT_MS,
                 systemText = systemText,
                 tools = tools,
                 userMessage = userMessage,
@@ -98,27 +140,38 @@ STRICT OPERATING RULES:
                 latestSafetySnapshot = latestSafetySnapshot,
                 recentHistory = recentHistory
             )
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model $PRIMARY_MODEL timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $FALLBACK_MODEL", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Primary model $PRIMARY_MODEL failed (${e.message}); falling back to $FALLBACK_MODEL", e)
-            runWithModel(
-                modelName = FALLBACK_MODEL,
-                systemText = systemText,
-                tools = tools,
-                userMessage = userMessage,
-                profile = profile,
-                workers = workers,
-                transactions = transactions,
-                backupHistory = backupHistory,
-                latestSafetySnapshot = latestSafetySnapshot,
-                recentHistory = recentHistory
-            )
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model $PRIMARY_MODEL hit transient error (${e.message}); falling back to $FALLBACK_MODEL", e)
         }
+
+        return runWithModel(
+            modelName = FALLBACK_MODEL,
+            thinkingLevel = ThinkingLevel.MINIMAL,
+            timeoutMs = FALLBACK_TIMEOUT_MS,
+            systemText = systemText,
+            tools = tools,
+            userMessage = userMessage,
+            profile = profile,
+            workers = workers,
+            transactions = transactions,
+            backupHistory = backupHistory,
+            latestSafetySnapshot = latestSafetySnapshot,
+            recentHistory = recentHistory
+        )
     }
 
     private suspend fun runWithModel(
         modelName: String,
+        thinkingLevel: ThinkingLevel,
+        timeoutMs: Long,
         systemText: String,
         tools: List<Tool>,
         userMessage: String,
@@ -131,6 +184,11 @@ STRICT OPERATING RULES:
     ): AiTurnResult {
         val model = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = modelName,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    this.thinkingLevel = thinkingLevel
+                }
+            },
             systemInstruction = content { text(systemText) },
             tools = tools
         )
@@ -140,7 +198,7 @@ STRICT OPERATING RULES:
         }
         val chat = model.startChat(history = historyContents)
 
-        return withTimeout(45_000L) {
+        return withTimeout(timeoutMs) {
             val state = AiToolExecutionState(
                 profile = profile,
                 workers = workers,

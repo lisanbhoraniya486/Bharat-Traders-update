@@ -25,6 +25,8 @@
         "nextTxNumber": { "type": "integer" },
         "autoBackupFrequency": { "type": "string", "enum": ["off", "once", "daily", "weekly", "weekend"] },
         "backupDays": { "type": "string" },
+        "driveBackupFileId": { "type": "string" },
+        "driveFolderId": { "type": "string" },
         "lastBackupAt": { "type": "string" },
         "lastBackupFileName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
@@ -125,6 +127,8 @@
         "checksum": { "type": "string" },
         "status": { "type": "string", "enum": ["success", "failed"] },
         "errorMessage": { "type": "string" },
+        "driveFileId": { "type": "string" },
+        "driveFolderId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
       "required": ["ownerId", "fileName", "format", "encrypted", "workerCount", "transactionCount", "status", "createdAt"]

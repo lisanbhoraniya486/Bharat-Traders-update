@@ -7,6 +7,8 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.drive.DriveAutoBackupWorker
+import com.example.data.drive.KeystoreSecretStore
 import com.example.data.export.ExportService
 import com.example.data.firebase.BackendWriteResult
 import com.example.data.firebase.TrustedLedgerBackend
@@ -28,9 +30,13 @@ import com.example.data.offline.OfflineSyncRepository
 import com.example.data.offline.OfflineSyncWorker
 import com.example.data.offline.QueuedOperationEntity
 import com.example.data.repository.LedgerRepository
+import com.example.R
 import com.example.data.util.MoneyUtil
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,6 +46,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -56,8 +63,8 @@ class LedgerViewModel(
     private val userDisplayName: String,
     private val repository: LedgerRepository,
     appContext: Context,
-    initialLang: AppLanguage,
-    initialTheme: AppTheme,
+    private val initialLang: AppLanguage,
+    private val initialTheme: AppTheme,
     private val trustedBackend: TrustedLedgerBackend = TrustedLedgerBackend(),
     private val offlineSync: OfflineSyncRepository = OfflineSyncRepository(
         dao = OfflineQueueDatabase.getInstance(appContext).queueDao(),
@@ -92,39 +99,51 @@ class LedgerViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
+    private val refreshTrigger = MutableStateFlow(0)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val profileState: StateFlow<DataUiState<BusinessProfile?>> =
-        repository.observeProfile(uid)
-            .map<BusinessProfile?, DataUiState<BusinessProfile?>> { DataUiState.Success(it) }
-            .catch { error -> unwrapFirestoreError(error, "Unable to load business profile.") }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DataUiState.Loading)
+        refreshTrigger.flatMapLatest {
+            repository.observeProfile(uid)
+                .map<BusinessProfile?, DataUiState<BusinessProfile?>> { DataUiState.Success(it) }
+                .catch { error -> unwrapFirestoreError(error, "profile/main", "Unable to load business profile.") }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DataUiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val workersState: StateFlow<DataUiState<List<Worker>>> =
-        repository.observeWorkers(uid)
-            .map<List<Worker>, DataUiState<List<Worker>>> { DataUiState.Success(it) }
-            .catch { error -> unwrapFirestoreError(error, "Failed to sync workers.") }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DataUiState.Loading)
+        refreshTrigger.flatMapLatest {
+            repository.observeWorkers(uid)
+                .map<List<Worker>, DataUiState<List<Worker>>> { DataUiState.Success(it) }
+                .catch { error -> unwrapFirestoreError(error, "workers", "Failed to sync workers.") }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DataUiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val transactionsState: StateFlow<DataUiState<List<LedgerTransaction>>> =
-        repository.observeTransactions(uid)
-            .map<List<LedgerTransaction>, DataUiState<List<LedgerTransaction>>> { DataUiState.Success(it) }
-            .catch { error -> unwrapFirestoreError(error, "Failed to sync transactions.") }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DataUiState.Loading)
+        refreshTrigger.flatMapLatest {
+            repository.observeTransactions(uid)
+                .map<List<LedgerTransaction>, DataUiState<List<LedgerTransaction>>> { DataUiState.Success(it) }
+                .catch { error -> unwrapFirestoreError(error, "transactions", "Failed to sync transactions.") }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DataUiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val auditLogs: StateFlow<List<AuditLog>> =
-        repository.observeAuditLogs(uid)
-            .catch { error ->
-                val fs = extractFsError(error)
-                if (fs == null && error is CancellationException) throw error
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        refreshTrigger.flatMapLatest {
+            repository.observeAuditLogs(uid)
+                .catch { error ->
+                    val fs = extractFsError(error)
+                    if (fs == null && error is CancellationException) throw error
+                }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val backupHistory: StateFlow<List<BackupRecord>> =
-        repository.observeBackupHistory(uid)
-            .catch { error ->
-                val fs = extractFsError(error)
-                if (fs == null && error is CancellationException) throw error
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        refreshTrigger.flatMapLatest {
+            repository.observeBackupHistory(uid)
+                .catch { error ->
+                    val fs = extractFsError(error)
+                    if (fs == null && error is CancellationException) throw error
+                }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val queuedOperations: StateFlow<List<QueuedOperationEntity>> =
         offlineSync.observeQueue(uid)
@@ -160,6 +179,14 @@ class LedgerViewModel(
     init {
         viewModelScope.launch {
             repository.ensureBusinessProfile(userEmail, userDisplayName, initialLang, initialTheme)
+                .onSuccess { prof ->
+                    if (prof.driveBackupFileId.isNotBlank() && KeystoreSecretStore.loadDriveBackupFileId(appCtx).isBlank()) {
+                        KeystoreSecretStore.saveDriveBackupFileId(appCtx, prof.driveBackupFileId)
+                    }
+                    if (prof.driveFolderId.isNotBlank() && KeystoreSecretStore.loadDriveFolderId(appCtx).isBlank()) {
+                        KeystoreSecretStore.saveDriveFolderId(appCtx, prof.driveFolderId)
+                    }
+                }
                 .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Failed to load profile.") }
         }
         // Automatically flush pending offline operations when connectivity returns.
@@ -176,6 +203,15 @@ class LedgerViewModel(
         }
     }
 
+    fun retrySync() {
+        viewModelScope.launch {
+            runCatching { Firebase.auth.currentUser?.getIdToken(true) }
+            repository.ensureBusinessProfile(userEmail, userDisplayName, initialLang, initialTheme)
+                .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Failed to load profile.") }
+            refreshTrigger.value += 1
+        }
+    }
+
     private fun extractFsError(error: Throwable): FirebaseFirestoreException? =
         generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -183,12 +219,22 @@ class LedgerViewModel(
 
     private suspend fun <T> kotlinx.coroutines.flow.FlowCollector<DataUiState<T>>.unwrapFirestoreError(
         error: Throwable,
+        collectionLabel: String,
         fallback: String
     ) {
         val fsError = extractFsError(error)
         if (fsError == null && error is CancellationException) throw error
         val root = fsError ?: error
-        emit(DataUiState.Error(root.message ?: fallback))
+        val rawMsg = root.message ?: fallback
+        val message = if (fsError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            val dbId = runCatching { appCtx.getString(R.string.firestore_database_id) }.getOrDefault("unknown")
+            val verified = runCatching { Firebase.auth.currentUser?.isEmailVerified }.getOrNull()
+            val acct = userEmail.ifBlank { uid.take(8) }
+            "PERMISSION_DENIED on '$collectionLabel' (db: ${dbId.take(24)}…, user: $acct, verified=$verified). Check Firestore rules & App Check."
+        } else {
+            rawMsg
+        }
+        emit(DataUiState.Error(message))
     }
 
     fun notify(type: ToastType, message: String) {
@@ -220,6 +266,7 @@ class LedgerViewModel(
             res.onSuccess { w ->
                 val verb = if (existing != null) "Updated" else "Added"
                 notify(ToastType.SUCCESS, "$verb ${w.fullName} (${w.workerCode})")
+                scheduleAutoBackupOnChange()
                 onDone(true)
             }.onFailure { err ->
                 notify(ToastType.ERROR, err.localizedMessage ?: "Failed to save worker.")
@@ -232,7 +279,10 @@ class LedgerViewModel(
         val next = if (worker.isActive) "inactive" else "active"
         viewModelScope.launch {
             repository.toggleWorkerStatus(userEmail, worker, next)
-                .onSuccess { notify(ToastType.SUCCESS, "${worker.fullName} marked $next") }
+                .onSuccess {
+                    notify(ToastType.SUCCESS, "${worker.fullName} marked $next")
+                    scheduleAutoBackupOnChange()
+                }
                 .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Failed to update status.") }
         }
     }
@@ -242,6 +292,7 @@ class LedgerViewModel(
             repository.deleteWorkerIfEmpty(userEmail, worker)
                 .onSuccess {
                     notify(ToastType.SUCCESS, "Deleted ${worker.fullName}")
+                    scheduleAutoBackupOnChange()
                     onDeleted()
                 }
                 .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Cannot delete worker.") }
@@ -250,15 +301,19 @@ class LedgerViewModel(
 
     suspend fun addWorkerDirect(draft: WorkerDraft, openingBalancePaise: Long): Result<Worker> =
         repository.addWorker(userEmail, draft, openingBalancePaise, currentProfile.nextWorkerNumber)
+            .onSuccess { scheduleAutoBackupOnChange() }
 
     suspend fun updateWorkerDirect(existing: Worker, draft: WorkerDraft, openingBalancePaise: Long): Result<Unit> =
         repository.updateWorker(userEmail, existing, draft, openingBalancePaise)
+            .onSuccess { scheduleAutoBackupOnChange() }
 
     suspend fun toggleWorkerStatusDirect(worker: Worker, targetStatus: String): Result<Unit> =
         repository.toggleWorkerStatus(userEmail, worker, targetStatus)
+            .onSuccess { scheduleAutoBackupOnChange() }
 
     suspend fun deleteWorkerIfEmptyDirect(worker: Worker): Result<Unit> =
         repository.deleteWorkerIfEmpty(userEmail, worker)
+            .onSuccess { scheduleAutoBackupOnChange() }
 
     fun saveTransaction(
         draft: TxDraft,
@@ -280,6 +335,7 @@ class LedgerViewModel(
             }
             res.onSuccess { outcome ->
                 notify(if (outcome.pendingOffline) ToastType.INFO else ToastType.SUCCESS, outcome.message)
+                if (!outcome.pendingOffline) scheduleAutoBackupOnChange()
                 onDone(true)
             }.onFailure { err ->
                 notify(ToastType.ERROR, err.localizedMessage ?: "Failed to save transaction.")
@@ -480,6 +536,7 @@ class LedgerViewModel(
                         else -> ToastType.SUCCESS
                     }
                     notify(type, if (parts.isEmpty()) "Offline queue is up to date." else "Sync: ${parts.joinToString(", ")}.")
+                    if (report.syncedCount > 0) scheduleAutoBackupOnChange()
                 }
             } finally {
                 _isFlushingQueue.value = false
@@ -513,16 +570,30 @@ class LedgerViewModel(
             m.contains("timeout") || m.contains("unable to resolve") || m.contains("connection")
     }
 
+    private fun scheduleAutoBackupOnChange() {
+        runCatching { DriveAutoBackupWorker.enqueueDebouncedUpdate(appCtx) }
+    }
+
     fun updateProfile(updates: Map<String, Any>, summary: String = "Updated business settings", quiet: Boolean = false) {
         viewModelScope.launch {
             repository.updateBusinessProfile(updates, userEmail, summary)
-                .onSuccess { if (!quiet) notify(ToastType.SUCCESS, summary) }
+                .onSuccess {
+                    if (!quiet) notify(ToastType.SUCCESS, summary)
+                    if (updates.keys.any { it !in setOf("lastBackupAt", "lastBackupFileName", "driveBackupFileId", "driveFolderId") }) {
+                        scheduleAutoBackupOnChange()
+                    }
+                }
                 .onFailure { if (!quiet) notify(ToastType.ERROR, it.localizedMessage ?: "Failed to save settings.") }
         }
     }
 
     suspend fun updateProfileDirect(updates: Map<String, Any>, summary: String = "Updated business settings"): Result<Unit> =
         repository.updateBusinessProfile(updates, userEmail, summary)
+            .onSuccess {
+                if (updates.keys.any { it !in setOf("lastBackupAt", "lastBackupFileName", "driveBackupFileId", "driveFolderId") }) {
+                    scheduleAutoBackupOnChange()
+                }
+            }
 
     fun verifyAndRecalculateBalances() {
         viewModelScope.launch {
@@ -602,6 +673,7 @@ class LedgerViewModel(
                     is BackendWriteResult.Synced -> {
                         val msg = "Atomic restore complete (v${decoded.schemaVersion}): ${atomic.txCode}"
                         notify(ToastType.SUCCESS, msg)
+                        scheduleAutoBackupOnChange()
                         Result.success(msg)
                     }
                     is BackendWriteResult.Conflict -> {
@@ -622,6 +694,7 @@ class LedgerViewModel(
                         res.map { (wCount, tCount) ->
                             val msg = "Restored $wCount new worker(s) and $tCount new transaction(s) (v${decoded.schemaVersion}). Pre-restore snapshot saved."
                             notify(ToastType.SUCCESS, msg)
+                            scheduleAutoBackupOnChange()
                             msg
                         }.onFailure { err ->
                             val msg = "${err.localizedMessage ?: "Restore failed."} Pre-restore safety snapshot preserved."

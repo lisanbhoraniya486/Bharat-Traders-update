@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-bharathi-ad5facfe-84af-4a73-b51a-70ce2068c857",
+      "database": "ai-studio-c14fa11b-4575-431e-9757-be0110eab099",
       "rules": "firestore.rules"
     }
   ],

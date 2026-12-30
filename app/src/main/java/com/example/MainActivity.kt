@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
             val lang by prefs.languageFlow.collectAsStateWithLifecycle(initialValue = AppLanguage.EN)
             val theme by prefs.themeFlow.collectAsStateWithLifecycle(initialValue = AppTheme.LIGHT)
             val aiButtonYFraction by prefs.aiButtonYFractionFlow.collectAsStateWithLifecycle(initialValue = 0.72f)
+            val aiAutoSpeak by prefs.aiAutoSpeakFlow.collectAsStateWithLifecycle(initialValue = true)
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
 
@@ -210,6 +211,8 @@ class MainActivity : ComponentActivity() {
                                 lang = lang,
                                 theme = theme,
                                 aiButtonYFraction = aiButtonYFraction,
+                                aiAutoSpeak = aiAutoSpeak,
+                                onToggleAutoSpeak = { enabled -> scope.launch { prefs.saveAiAutoSpeak(enabled) } },
                                 onChangeLang = { next -> scope.launch { prefs.saveLanguage(next) } },
                                 onChangeTheme = { next -> scope.launch { prefs.saveTheme(next) } },
                                 onSaveAiBtnY = { frac -> scope.launch { prefs.saveAiButtonYFraction(frac) } },
@@ -262,6 +265,8 @@ private fun AuthenticatedAppShell(
     lang: AppLanguage,
     theme: AppTheme,
     aiButtonYFraction: Float,
+    aiAutoSpeak: Boolean,
+    onToggleAutoSpeak: (Boolean) -> Unit,
     onChangeLang: (AppLanguage) -> Unit,
     onChangeTheme: (AppTheme) -> Unit,
     onSaveAiBtnY: (Float) -> Unit,
@@ -345,6 +350,7 @@ private fun AuthenticatedAppShell(
     // Surface Firestore errors neatly
     val activeSyncError = (workersState as? DataUiState.Error)?.message
         ?: (txState as? DataUiState.Error)?.message
+        ?: (profileState as? DataUiState.Error)?.message
 
     BackHandler(enabled = currentTab != NavTab.DASHBOARD) {
         currentTab = when (currentTab) {
@@ -590,13 +596,29 @@ private fun AuthenticatedAppShell(
                             }
                         }
                         if (activeSyncError != null) {
-                            Surface(color = palette.dangerBg, modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = activeSyncError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.danger,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                                )
+                            Surface(color = palette.dangerBg, modifier = Modifier.fillMaxWidth().testTag("sync_error_banner")) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = activeSyncError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.danger,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { ledgerVm.retrySync() },
+                                        modifier = Modifier.testTag("sync_error_retry_btn")
+                                    ) {
+                                        Text(
+                                            text = "Retry",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.danger
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -762,6 +784,8 @@ private fun AuthenticatedAppShell(
                             isThinking = aiThinking,
                             busyActionId = aiBusyActionId,
                             lang = lang,
+                            autoSpeak = aiAutoSpeak,
+                            onToggleAutoSpeak = onToggleAutoSpeak,
                             onSendMessage = { msg -> aiVm.sendMessage(msg, lang) },
                             onClearChat = { aiVm.clearChat() },
                             onConfirmAction = { msgId, action ->

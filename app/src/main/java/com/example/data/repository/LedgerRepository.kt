@@ -86,10 +86,13 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         require(uid.isNotBlank())
         emitAll(
             workersCol(uid)
+                .whereEqualTo("ownerId", uid)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.workerCode }
+                    snap.documents.mapNotNull { doc ->
+                        doc.toObject(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                    }.sortedBy { it.workerCode }
                 }
                 .handleListenError(uid, "users/$uid/workers")
         )
@@ -99,10 +102,13 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         require(uid.isNotBlank())
         emitAll(
             transactionsCol(uid)
+                .whereEqualTo("ownerId", uid)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(compareByDescending<LedgerTransaction> { it.date }.thenByDescending { it.time }.thenByDescending { it.txCode })
+                    snap.documents.mapNotNull { doc ->
+                        doc.toObject(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                    }.sortedWith(compareByDescending<LedgerTransaction> { it.date }.thenByDescending { it.time }.thenByDescending { it.txCode })
                 }
                 .handleListenError(uid, "users/$uid/transactions")
         )
@@ -116,7 +122,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                 .limit(200)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    snap.documents.mapNotNull { doc ->
+                        doc.toObject(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                    }
                 }
                 .handleListenError(uid, "users/$uid/auditLogs")
         )
@@ -130,7 +139,10 @@ class LedgerRepository(private val db: FirebaseFirestore) {
                 .limit(50)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(BackupRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    snap.documents.mapNotNull { doc ->
+                        doc.toObject(BackupRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                    }
                 }
                 .handleListenError(uid, "users/$uid/backupHistory")
         )

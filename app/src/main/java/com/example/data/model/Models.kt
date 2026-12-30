@@ -2,7 +2,6 @@ package com.example.data.model
 
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
@@ -129,7 +128,7 @@ data class BusinessProfile(
 @Keep
 @IgnoreExtraProperties
 data class Worker(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val ownerId: String = "",
     val workerCode: String = "",
     val fullName: String = "",
@@ -161,7 +160,7 @@ data class Worker(
 @Keep
 @IgnoreExtraProperties
 data class LedgerTransaction(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val ownerId: String = "",
     val txCode: String = "",
     val workerId: String = "",
@@ -194,7 +193,7 @@ data class LedgerTransaction(
 @Keep
 @IgnoreExtraProperties
 data class AuditLog(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val ownerId: String = "",
     val action: String = "",
     val entityType: String = "transaction",
@@ -210,7 +209,7 @@ data class AuditLog(
 @Keep
 @IgnoreExtraProperties
 data class BackupRecord(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val ownerId: String = "",
     val fileName: String = "",
     val driveFileId: String = "",

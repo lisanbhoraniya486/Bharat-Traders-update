@@ -13,10 +13,13 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.example.R
 import com.example.data.export.ExportService
 import com.example.data.model.AuditLog
@@ -25,7 +28,6 @@ import com.example.data.model.BusinessProfile
 import com.example.data.model.LedgerTransaction
 import com.example.data.model.Worker
 import com.example.data.repository.LedgerRepository
-import com.example.data.util.MoneyUtil
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -34,9 +36,11 @@ import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
 
 /**
- * Real unattended background Google Drive backup worker (Mode B).
- * Runs Daily or Weekly when connected to the internet, retries with exponential backoff,
- * records history in Firestore, and notifies the owner on success or failure.
+ * Automatic Google Drive backup worker (Mode B).
+ * - Runs on schedule (Daily / Weekly) AND automatically whenever any data changes in the app
+ *   (debounced 15s via [enqueueDebouncedUpdate]).
+ * - ALWAYS updates the SAME existing backup file in Drive via PATCH (no duplicate files).
+ * - Retries with exponential backoff, records history in Firestore, and notifies the owner.
  */
 class DriveAutoBackupWorker(
     appContext: Context,
@@ -44,15 +48,29 @@ class DriveAutoBackupWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (!KeystoreSecretStore.isAutoDriveEnabled(applicationContext)) return Result.success()
-        val user = Firebase.auth.currentUser ?: run {
-            postNotification("Auto-Backup Skipped", "Sign in to Bharat Hisab to run scheduled cloud backup.")
+        val trigger = inputData.getString(KEY_TRIGGER_SOURCE) ?: TRIGGER_SCHEDULED
+        val isAutoUpdate = trigger == TRIGGER_AUTO_UPDATE
+
+        if (isAutoUpdate && !KeystoreSecretStore.isAutoBackupOnChangeEnabled(applicationContext)) {
             return Result.success()
         }
+        if (!isAutoUpdate && !KeystoreSecretStore.isAutoDriveEnabled(applicationContext)) {
+            return Result.success()
+        }
+
+        val user = Firebase.auth.currentUser ?: run {
+            if (!isAutoUpdate) {
+                postNotification("Auto-Backup Skipped", "Sign in to Bharat Hisab to run scheduled cloud backup.")
+            }
+            return Result.success()
+        }
+
         val passphrase = KeystoreSecretStore.loadBackupPassphrase(applicationContext)
         if (passphrase.isNullOrBlank()) {
-            postNotification("Auto-Backup Needs Passphrase", "Open Backup settings and set an encryption passphrase.")
-            return Result.failure()
+            if (!isAutoUpdate) {
+                postNotification("Auto-Backup Needs Passphrase", "Open Backup settings and set an encryption passphrase.")
+            }
+            return if (isAutoUpdate) Result.success() else Result.failure()
         }
 
         val db = FirebaseFirestore.getInstance(applicationContext.getString(R.string.firestore_database_id))
@@ -62,20 +80,22 @@ class DriveAutoBackupWorker(
             val authState = GoogleDriveBackupService.checkOrRequestAuthorization(applicationContext)
             if (authState !is DriveAuthState.Authorized) {
                 val msg = when (authState) {
-                    is DriveAuthState.NeedsConsent -> "Google Drive permission expired — open Backup to reconnect."
+                    is DriveAuthState.NeedsConsent -> "Google Drive permission required — open Backup to reconnect."
                     is DriveAuthState.Error -> authState.message
                 }
                 repo.recordBackupAttempt(
                     actorEmail = user.email.orEmpty(),
-                    fileName = "auto_backup_auth_error.enc.json",
+                    fileName = CANONICAL_BACKUP_FILE_NAME,
                     encrypted = true,
                     workerCount = 0,
                     transactionCount = 0,
                     checksum = "",
                     status = "failed",
-                    errorMessage = msg
+                    errorMessage = if (isAutoUpdate) "Auto-update: $msg" else msg
                 )
-                postNotification("Google Drive Backup Failed", msg)
+                if (!isAutoUpdate) {
+                    postNotification("Google Drive Backup Failed", msg)
+                }
                 return Result.failure()
             }
 
@@ -83,12 +103,35 @@ class DriveAutoBackupWorker(
             val profile = root.collection("profile").document("main").get().await()
                 .toObject(BusinessProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 ?: BusinessProfile(ownerId = user.uid, ownerEmail = user.email.orEmpty())
-            val workers = root.collection("workers").get().await()
-                .toObjects(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            val txs = root.collection("transactions").get().await()
-                .toObjects(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val workers = root.collection("workers")
+                .whereEqualTo("ownerId", user.uid)
+                .get().await()
+                .documents.mapNotNull { doc ->
+                    doc.toObject(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                }
+            val txs = root.collection("transactions")
+                .whereEqualTo("ownerId", user.uid)
+                .get().await()
+                .documents.mapNotNull { doc ->
+                    doc.toObject(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                }
             val logs = root.collection("auditLogs").limit(250).get().await()
-                .toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .documents.mapNotNull { doc ->
+                    doc.toObject(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                }
+
+            val preferredFileId = KeystoreSecretStore.loadDriveBackupFileId(applicationContext)
+                .ifBlank { profile.driveBackupFileId }
+            val preferredFolderId = KeystoreSecretStore.loadDriveFolderId(applicationContext)
+                .ifBlank { profile.driveFolderId }
+
+            // Safety guard: never wipe an existing valid backup file with a completely empty dataset
+            if (workers.isEmpty() && txs.isEmpty() && preferredFileId.isNotBlank()) {
+                return Result.success()
+            }
 
             val (plainJson, plainChecksum) = ExportService.buildBackupJsonV2(
                 ownerId = user.uid,
@@ -105,17 +148,28 @@ class DriveAutoBackupWorker(
                 auditCount = logs.size,
                 passphrase = passphrase
             )
-            // Keep local safety snapshot before uploading
+            // Keep local safety snapshot before updating Drive
             ExportService.saveSafetySnapshot(applicationContext, encryptedJson)
 
-            val stamp = MoneyUtil.todayISO().replace("-", "") + "_" + MoneyUtil.nowTimeHHMM().replace(":", "")
-            val fileName = "Bharat_Traders_AutoBackup_$stamp.enc.json"
-            val uploaded = GoogleDriveBackupService.uploadVersionedBackup(
+            val targetName = profile.lastBackupFileName
+                .takeIf { it.isNotBlank() && it.endsWith(".json") }
+                ?: CANONICAL_BACKUP_FILE_NAME
+
+            val uploaded = GoogleDriveBackupService.upsertSingleBackupFile(
                 accessToken = authState.accessToken,
-                fileName = fileName,
+                preferredFileId = preferredFileId,
+                preferredFolderId = preferredFolderId,
+                fileName = targetName,
                 jsonContent = encryptedJson
             )
 
+            // Cache the exact single Drive fileId/folderId locally for offline/cold background updates
+            KeystoreSecretStore.saveDriveBackupFileId(applicationContext, uploaded.fileId)
+            if (uploaded.folderId.isNotBlank()) {
+                KeystoreSecretStore.saveDriveFolderId(applicationContext, uploaded.folderId)
+            }
+
+            val actionLabel = if (uploaded.updatedExisting) "updated existing file" else "created canonical file"
             repo.recordBackupAttempt(
                 actorEmail = user.email.orEmpty(),
                 fileName = uploaded.fileName,
@@ -127,29 +181,33 @@ class DriveAutoBackupWorker(
                 driveFileId = uploaded.fileId,
                 driveFolderId = uploaded.folderId
             )
-            postNotification(
-                "Drive Backup Complete",
-                "Saved ${workers.size} workers & ${txs.size} transactions to Google Drive."
-            )
+            if (!isAutoUpdate) {
+                postNotification(
+                    "Drive Backup Complete",
+                    "Synced ${workers.size} workers & ${txs.size} transactions ($actionLabel)."
+                )
+            }
             Result.success()
         } catch (e: Exception) {
             val errMsg = e.localizedMessage ?: "Auto-backup upload error."
             runCatching {
                 repo.recordBackupAttempt(
                     actorEmail = user.email.orEmpty(),
-                    fileName = "auto_backup_failed.enc.json",
+                    fileName = CANONICAL_BACKUP_FILE_NAME,
                     encrypted = true,
                     workerCount = 0,
                     transactionCount = 0,
                     checksum = "",
                     status = "failed",
-                    errorMessage = errMsg
+                    errorMessage = if (isAutoUpdate) "Auto-update: $errMsg" else errMsg
                 )
             }
             if (runAttemptCount < 3) {
                 Result.retry()
             } else {
-                postNotification("Drive Backup Failed", errMsg)
+                if (!isAutoUpdate) {
+                    postNotification("Drive Backup Failed", errMsg)
+                }
                 Result.failure()
             }
         }
@@ -180,7 +238,11 @@ class DriveAutoBackupWorker(
 
     companion object {
         private const val UNIQUE_NAME = "bharat_hisab_drive_auto_backup"
+        private const val UNIQUE_DEBOUNCED_NAME = "bharat_hisab_drive_auto_update_on_change"
         private const val CHANNEL_ID = "bharat_hisab_backups"
+        private const val KEY_TRIGGER_SOURCE = "trigger_source"
+        private const val TRIGGER_SCHEDULED = "scheduled"
+        private const val TRIGGER_AUTO_UPDATE = "auto_update"
 
         fun schedule(context: Context, frequency: BackupFrequency) {
             val wm = WorkManager.getInstance(context.applicationContext)
@@ -195,10 +257,32 @@ class DriveAutoBackupWorker(
                 .build()
             val req = PeriodicWorkRequestBuilder<DriveAutoBackupWorker>(intervalDays, TimeUnit.DAYS)
                 .setConstraints(constraints)
+                .setInputData(workDataOf(KEY_TRIGGER_SOURCE to TRIGGER_SCHEDULED))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                 .build()
             wm.enqueueUniquePeriodicWork(UNIQUE_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
             KeystoreSecretStore.setAutoDriveConfig(context, true, frequency.value)
+        }
+
+        /**
+         * Triggers a debounced single-file Google Drive backup update whenever any data
+         * changes in the app. Rapid consecutive edits coalesce into ONE upload.
+         */
+        fun enqueueDebouncedUpdate(context: Context, delaySeconds: Long = 15L) {
+            val appCtx = context.applicationContext
+            if (!KeystoreSecretStore.isAutoBackupOnChangeEnabled(appCtx)) return
+            if (KeystoreSecretStore.loadBackupPassphrase(appCtx).isNullOrBlank()) return
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val req = OneTimeWorkRequestBuilder<DriveAutoBackupWorker>()
+                .setConstraints(constraints)
+                .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+                .setInputData(workDataOf(KEY_TRIGGER_SOURCE to TRIGGER_AUTO_UPDATE))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+                .build()
+            WorkManager.getInstance(appCtx)
+                .enqueueUniqueWork(UNIQUE_DEBOUNCED_NAME, ExistingWorkPolicy.REPLACE, req)
         }
     }
 }

@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.data.drive.CANONICAL_BACKUP_FILE_NAME
 import com.example.data.drive.DriveAuthState
 import com.example.data.drive.DriveAutoBackupWorker
 import com.example.data.drive.GoogleDriveBackupService
@@ -121,6 +122,12 @@ fun DriveBackupScreen(
         mutableStateOf(!KeystoreSecretStore.loadBackupPassphrase(context).isNullOrBlank())
     }
     var autoEnabled by remember { mutableStateOf(KeystoreSecretStore.isAutoDriveEnabled(context)) }
+    var autoOnChange by remember { mutableStateOf(KeystoreSecretStore.isAutoBackupOnChangeEnabled(context)) }
+    var linkedDriveFileId by remember(profile.driveBackupFileId) {
+        mutableStateOf(
+            KeystoreSecretStore.loadDriveBackupFileId(context).ifBlank { profile.driveBackupFileId }
+        )
+    }
     var selectedAutoFreq by remember {
         val raw = KeystoreSecretStore.getAutoDriveFrequency(context)
         mutableStateOf(
@@ -268,16 +275,37 @@ fun DriveBackupScreen(
                     )
                 }
                 ExportService.saveSafetySnapshot(context, encryptedJson)
-                val stamp = MoneyUtil.todayISO().replace("-", "") + "_" + MoneyUtil.nowTimeHHMM().replace(":", "")
-                val fileName = "Bharat_Traders_Cloud_$stamp.enc.json"
+                val targetName = profile.lastBackupFileName
+                    .takeIf { it.isNotBlank() && it.endsWith(".json") }
+                    ?: CANONICAL_BACKUP_FILE_NAME
+                val preferredFileId = linkedDriveFileId.ifBlank {
+                    KeystoreSecretStore.loadDriveBackupFileId(context).ifBlank { profile.driveBackupFileId }
+                }
+                val preferredFolderId = KeystoreSecretStore.loadDriveFolderId(context)
+                    .ifBlank { profile.driveFolderId }
                 val uploaded = withContext(Dispatchers.IO) {
-                    GoogleDriveBackupService.uploadVersionedBackup(token, fileName, encryptedJson)
+                    GoogleDriveBackupService.upsertSingleBackupFile(
+                        accessToken = token,
+                        preferredFileId = preferredFileId,
+                        preferredFolderId = preferredFolderId,
+                        fileName = targetName,
+                        jsonContent = encryptedJson
+                    )
+                }
+                linkedDriveFileId = uploaded.fileId
+                KeystoreSecretStore.saveDriveBackupFileId(context, uploaded.fileId)
+                if (uploaded.folderId.isNotBlank()) {
+                    KeystoreSecretStore.saveDriveFolderId(context, uploaded.folderId)
                 }
                 onRecordBackup(uploaded.fileName, true, checksum, "success", "", uploaded.fileId, uploaded.folderId)
-                driveAuthNotice = "Uploaded versioned backup ${uploaded.fileName} to Drive / Bharat Traders."
+                driveAuthNotice = if (uploaded.updatedExisting) {
+                    "Updated existing Drive backup file: ${uploaded.fileName} (no duplicate created)."
+                } else {
+                    "Created canonical Drive backup file: ${uploaded.fileName}. All future updates will overwrite this exact file."
+                }
             } catch (e: Exception) {
-                val msg = e.localizedMessage ?: "Google Drive upload failed."
-                onRecordBackup("cloud_backup_failed.enc.json", true, "", "failed", msg, "", "")
+                val msg = e.localizedMessage ?: "Google Drive update failed."
+                onRecordBackup(CANONICAL_BACKUP_FILE_NAME, true, "", "failed", msg, "", "")
                 driveAuthNotice = msg
             } finally {
                 isDriveBusy = false
@@ -434,10 +462,21 @@ fun DriveBackupScreen(
                     }
 
                     Text(
-                        text = "Uploads new versioned AES-256-GCM files into Drive / Bharat Traders with background retries — never overwrites your previous valid backup.",
+                        text = "Always updates your single existing AES-256-GCM file inside Drive / Bharat Traders (never creates duplicate backup files). Automatically syncs whenever you add or edit data.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.muted
                     )
+                    if (linkedDriveFileId.isNotBlank()) {
+                        Surface(color = palette.forestSoft, shape = RoundedCornerShape(8.dp)) {
+                            Text(
+                                text = "Linked File ID: ${linkedDriveFileId.take(18)}… (${profile.lastBackupFileName.ifBlank { CANONICAL_BACKUP_FILE_NAME }})",
+                                fontFamily = IbmPlexMonoFamily,
+                                fontSize = 11.sp,
+                                color = palette.forestPrimary,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
@@ -498,6 +537,48 @@ fun DriveBackupScreen(
                         ) {
                             Text(if (autoPassphraseSaved) "Update" else "Save Key")
                         }
+                    }
+
+                    HorizontalDivider(color = palette.border)
+
+                    // Auto-update Drive backup on every app change
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Auto-Backup on Every Update", style = MaterialTheme.typography.labelLarge, color = palette.ink)
+                            Text(
+                                text = "Updates the existing Drive file 15s after any worker, ledger, or settings change.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted
+                            )
+                        }
+                        Switch(
+                            checked = autoOnChange,
+                            onCheckedChange = { enabled ->
+                                if (enabled && !autoPassphraseSaved) {
+                                    driveAuthNotice = "Save a Keystore backup passphrase first to enable auto-backup on updates."
+                                    return@Switch
+                                }
+                                autoOnChange = enabled
+                                KeystoreSecretStore.setAutoBackupOnChange(context, enabled)
+                                driveAuthNotice = if (enabled) {
+                                    "Auto-backup on every update enabled (updates your single Drive file)."
+                                } else {
+                                    "Auto-backup on change paused."
+                                }
+                            },
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                checkedThumbColor = Gold300,
+                                checkedTrackColor = Forest800,
+                                uncheckedThumbColor = palette.muted,
+                                uncheckedTrackColor = palette.surfaceElevated,
+                                uncheckedBorderColor = palette.border
+                            ),
+                            modifier = Modifier.testTag("drive_auto_on_change_switch")
+                        )
                     }
 
                     // WorkManager schedule chips

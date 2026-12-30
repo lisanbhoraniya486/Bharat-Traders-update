@@ -116,14 +116,22 @@ test("Cross-tenant isolation blocks Bob from reading or modifying Alice's ledger
   await assertFails(bobDb.doc(`users/${ALICE}/workers/w1`).update({ fullName: "Hijack", updatedAt: pastTime(500) }));
 });
 
-test("Owner can create and update profile, worker, and reject shadow fields / future timestamps", async () => {
+test("Owner can create and update profile, worker, and reject shadow fields / future timestamps / mismatched id", async () => {
   const db = testEnv.authenticatedContext(ALICE).firestore();
   await assertSucceeds(db.doc(`users/${ALICE}/profile/main`).set(validProfile(ALICE)));
-  await assertSucceeds(db.doc(`users/${ALICE}/profile/main`).update({ language: "gu", updatedAt: pastTime(500) }));
+  await assertSucceeds(
+    db.doc(`users/${ALICE}/profile/main`).update({
+      language: "gu",
+      driveBackupFileId: "1abcDriveFileId",
+      driveFolderId: "1xyzFolderId",
+      updatedAt: pastTime(500),
+    })
+  );
   await assertFails(db.doc(`users/${ALICE}/workers/w_bad`).set({ ...validWorker(ALICE), isAdmin: true }));
   await assertFails(db.doc(`users/${ALICE}/workers/w_future`).set({ ...validWorker(ALICE), createdAt: new Date(Date.now() + 60000) }));
-  await assertFails(db.doc(`users/${ALICE}/workers/w_with_id`).set({ ...validWorker(ALICE), id: "w_with_id" }));
-  await assertSucceeds(db.doc(`users/${ALICE}/workers/w1`).set(validWorker(ALICE)));
+  await assertFails(db.doc(`users/${ALICE}/workers/w_mismatch`).set({ ...validWorker(ALICE), id: "different_id" }));
+  await assertSucceeds(db.doc(`users/${ALICE}/workers/w1`).set({ ...validWorker(ALICE), id: "w1" }));
+  await assertSucceeds(db.collection(`users/${ALICE}/workers`).where("ownerId", "==", ALICE).get());
   await assertSucceeds(db.collection(`users/${ALICE}/workers`).get());
 });
 
@@ -132,14 +140,15 @@ test("Transactions require existing worker, positive integer amountPaise, and lo
   // Orphan tx fails
   await assertFails(db.doc(`users/${ALICE}/transactions/t_orphan`).set(validTx(ALICE, "missing_worker")));
 
-  await assertSucceeds(db.doc(`users/${ALICE}/workers/w1`).set(validWorker(ALICE)));
+  await assertSucceeds(db.doc(`users/${ALICE}/workers/w1`).set({ ...validWorker(ALICE), id: "w1" }));
   // Zero / negative / float fail
   await assertFails(db.doc(`users/${ALICE}/transactions/t_zero`).set(validTx(ALICE, "w1", { amountPaise: 0 })));
   await assertFails(db.doc(`users/${ALICE}/transactions/t_neg`).set(validTx(ALICE, "w1", { amountPaise: -500 })));
   await assertFails(db.doc(`users/${ALICE}/transactions/t_float`).set(validTx(ALICE, "w1", { amountPaise: 125.5 })));
 
-  // Valid create, edit, reverse
-  await assertSucceeds(db.doc(`users/${ALICE}/transactions/t1`).set(validTx(ALICE, "w1")));
+  // Valid create (with matching id), filtered list, edit, reverse
+  await assertSucceeds(db.doc(`users/${ALICE}/transactions/t1`).set({ ...validTx(ALICE, "w1"), id: "t1" }));
+  await assertSucceeds(db.collection(`users/${ALICE}/transactions`).where("ownerId", "==", ALICE).get());
   await assertSucceeds(db.doc(`users/${ALICE}/transactions/t1`).update({ description: "Updated desc", updatedAt: pastTime(500) }));
   await assertSucceeds(
     db.doc(`users/${ALICE}/transactions/t1`).update({
@@ -168,6 +177,7 @@ test("Worker deletion allowed only when transactionCount is 0; audit logs are ap
 
   await assertSucceeds(
     db.doc(`users/${ALICE}/auditLogs/log1`).set({
+      id: "log1",
       ownerId: ALICE,
       action: "CREATE_WORKER",
       entityType: "worker",
@@ -181,18 +191,21 @@ test("Worker deletion allowed only when transactionCount is 0; audit logs are ap
   await assertFails(db.doc(`users/${ALICE}/auditLogs/log1`).delete());
 });
 
-test("Backup history records are append-only and isolated", async () => {
+test("Backup history records are append-only, allow Drive IDs, and are isolated", async () => {
   const db = testEnv.authenticatedContext(ALICE).firestore();
   await assertSucceeds(
     db.doc(`users/${ALICE}/backupHistory/b1`).set({
+      id: "b1",
       ownerId: ALICE,
-      fileName: "bharat-traders-backup.json",
+      fileName: "Bharat_Traders_Backup_Latest.enc.json",
       format: "json",
       encrypted: true,
       workerCount: 2,
       transactionCount: 5,
       checksum: "abc123",
       status: "success",
+      driveFileId: "1abcDriveFileId",
+      driveFolderId: "1xyzFolderId",
       createdAt: pastTime(),
     })
   );

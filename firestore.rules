@@ -56,8 +56,10 @@ service cloud.firestore {
              isOptString(data, 'state', 100) &&
              isOptString(data, 'pinCode', 12) &&
              isOptString(data, 'pdfFooterNote', 400) &&
-             isOptString(data, 'whatsappTemplate', 600) &&
+             isOptString(data, 'whatsappTemplate', 1000) &&
              isOptString(data, 'backupDays', 60) &&
+             isOptString(data, 'driveBackupFileId', 128) &&
+             isOptString(data, 'driveFolderId', 128) &&
              isOptString(data, 'lastBackupAt', 60) &&
              isOptString(data, 'lastBackupFileName', 180);
     }
@@ -130,7 +132,9 @@ service cloud.firestore {
              data.transactionCount is int && data.transactionCount >= 0 &&
              data.status in ['success', 'failed'] &&
              isOptString(data, 'checksum', 128) &&
-             isOptString(data, 'errorMessage', 400);
+             isOptString(data, 'errorMessage', 400) &&
+             isOptString(data, 'driveFileId', 180) &&
+             isOptString(data, 'driveFolderId', 180);
     }
 
     // --- Collection Rules (strict per-user tenant isolation) ---
@@ -145,7 +149,7 @@ service cloud.firestore {
                          isValidId(ownerId) &&
                          incoming().ownerId == request.auth.uid &&
                          incoming().keys().hasAll(['ownerId', 'businessName', 'currency', 'dateFormat', 'language', 'theme', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerId', 'ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'currency', 'dateFormat', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'lastBackupAt', 'lastBackupFileName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'currency', 'dateFormat', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'driveBackupFileId', 'driveFolderId', 'lastBackupAt', 'lastBackupFileName', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidBusinessProfile(incoming());
@@ -155,7 +159,7 @@ service cloud.firestore {
                          incoming().ownerId == existing().ownerId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'lastBackupAt', 'lastBackupFileName', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'driveBackupFileId', 'driveFolderId', 'lastBackupAt', 'lastBackupFileName', 'updatedAt']);
 
         allow delete: if false;
       }
@@ -167,8 +171,9 @@ service cloud.firestore {
         allow create: if isOwner(ownerId) &&
                          isValidId(workerId) &&
                          incoming().ownerId == request.auth.uid &&
+                         (!('id' in incoming()) || incoming().id == workerId) &&
                          incoming().keys().hasAll(['ownerId', 'workerCode', 'fullName', 'mobile', 'village', 'openingBalancePaise', 'totalCreditPaise', 'totalDebitPaise', 'totalPaymentsPaise', 'outstandingBalancePaise', 'transactionCount', 'status', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerId', 'workerCode', 'fullName', 'mobile', 'village', 'fatherOrHusbandName', 'address', 'district', 'state', 'pinCode', 'joiningDate', 'workType', 'notes', 'openingBalancePaise', 'totalCreditPaise', 'totalDebitPaise', 'totalPaymentsPaise', 'outstandingBalancePaise', 'transactionCount', 'lastTransactionDate', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['id', 'ownerId', 'workerCode', 'fullName', 'mobile', 'village', 'fatherOrHusbandName', 'address', 'district', 'state', 'pinCode', 'joiningDate', 'workType', 'notes', 'openingBalancePaise', 'totalCreditPaise', 'totalDebitPaise', 'totalPaymentsPaise', 'outstandingBalancePaise', 'transactionCount', 'lastTransactionDate', 'status', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidWorker(incoming());
@@ -194,8 +199,9 @@ service cloud.firestore {
         allow create: if isOwner(ownerId) &&
                          isValidId(txId) &&
                          incoming().ownerId == request.auth.uid &&
+                         (!('id' in incoming()) || incoming().id == txId) &&
                          incoming().keys().hasAll(['ownerId', 'txCode', 'workerId', 'workerName', 'workerCode', 'type', 'amountPaise', 'date', 'description', 'paymentMethod', 'status', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerId', 'txCode', 'workerId', 'workerName', 'workerCode', 'workerVillage', 'type', 'amountPaise', 'date', 'time', 'description', 'workDetails', 'paymentMethod', 'referenceNumber', 'notes', 'status', 'reversalReason', 'clientRequestId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['id', 'ownerId', 'txCode', 'workerId', 'workerName', 'workerCode', 'workerVillage', 'type', 'amountPaise', 'date', 'time', 'description', 'workDetails', 'paymentMethod', 'referenceNumber', 'notes', 'status', 'reversalReason', 'clientRequestId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidTransaction(incoming()) &&
@@ -231,8 +237,9 @@ service cloud.firestore {
                          isValidId(logId) &&
                          incoming().ownerId == request.auth.uid &&
                          incoming().actorUid == request.auth.uid &&
+                         (!('id' in incoming()) || incoming().id == logId) &&
                          incoming().keys().hasAll(['ownerId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'createdAt']) &&
-                         incoming().keys().hasOnly(['ownerId', 'action', 'entityType', 'entityId', 'summary', 'previousSnapshot', 'newSnapshot', 'actorUid', 'actorEmail', 'createdAt']) &&
+                         incoming().keys().hasOnly(['id', 'ownerId', 'action', 'entityType', 'entityId', 'summary', 'previousSnapshot', 'newSnapshot', 'actorUid', 'actorEmail', 'createdAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidAuditLog(incoming());
 
@@ -246,8 +253,9 @@ service cloud.firestore {
         allow create: if isOwner(ownerId) &&
                          isValidId(backupId) &&
                          incoming().ownerId == request.auth.uid &&
+                         (!('id' in incoming()) || incoming().id == backupId) &&
                          incoming().keys().hasAll(['ownerId', 'fileName', 'format', 'encrypted', 'workerCount', 'transactionCount', 'status', 'createdAt']) &&
-                         incoming().keys().hasOnly(['ownerId', 'fileName', 'format', 'encrypted', 'workerCount', 'transactionCount', 'checksum', 'status', 'errorMessage', 'createdAt']) &&
+                         incoming().keys().hasOnly(['id', 'ownerId', 'fileName', 'format', 'encrypted', 'workerCount', 'transactionCount', 'checksum', 'status', 'errorMessage', 'driveFileId', 'driveFolderId', 'createdAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidBackupRecord(incoming());
 

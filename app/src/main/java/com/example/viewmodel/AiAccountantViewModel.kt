@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.drive.CANONICAL_BACKUP_FILE_NAME
 import com.example.data.drive.DriveAutoBackupWorker
 import com.example.data.drive.DriveAuthState
 import com.example.data.drive.GoogleDriveBackupService
@@ -241,6 +242,9 @@ class AiAccountantViewModel(
                 "Saved ${savedCodes.joinToString(", ")}.$lastBal"
             }
             ledgerVm.notify(if (anyPendingOffline) ToastType.INFO else ToastType.SUCCESS, sum)
+            if (!anyPendingOffline) {
+                DriveAutoBackupWorker.enqueueDebouncedUpdate(appContext)
+            }
             markStatus(messageId, action.actionId, AiActionStatus.SAVED, summary = sum, savedTxCodes = savedCodes)
         } else {
             ledgerVm.notify(ToastType.ERROR, errMsg)
@@ -279,6 +283,9 @@ class AiAccountantViewModel(
                 "${outcome.message} Updated balance: ${MoneyUtil.formatINR(action.projectedBalancePaise)}."
             }
             ledgerVm.notify(if (outcome.pendingOffline) ToastType.INFO else ToastType.SUCCESS, msg)
+            if (!outcome.pendingOffline) {
+                DriveAutoBackupWorker.enqueueDebouncedUpdate(appContext)
+            }
             markStatus(messageId, action.actionId, AiActionStatus.SAVED, summary = msg)
         }.onFailure { err ->
             val msg = err.localizedMessage ?: "Edit failed."
@@ -302,6 +309,9 @@ class AiAccountantViewModel(
                 "${outcome.message} Updated balance: ${MoneyUtil.formatINR(action.projectedBalancePaise)}."
             }
             ledgerVm.notify(if (outcome.pendingOffline) ToastType.INFO else ToastType.SUCCESS, msg)
+            if (!outcome.pendingOffline) {
+                DriveAutoBackupWorker.enqueueDebouncedUpdate(appContext)
+            }
             markStatus(messageId, action.actionId, AiActionStatus.SAVED, summary = msg)
         }.onFailure { err ->
             val msg = err.localizedMessage ?: "Reversal failed."
@@ -570,32 +580,51 @@ class AiAccountantViewModel(
                 plainJson
             }
         }
-        val stamp = MoneyUtil.todayISO().replace("-", "") + "_" + MoneyUtil.nowTimeHHMM().replace(":", "")
-        val fileName = "Bharat_Traders_AI_Backup_$stamp" + if (action.encrypt) ".enc.json" else ".json"
+        val targetFileName = profile.lastBackupFileName
+            .takeIf { it.isNotBlank() && it.endsWith(".json") }
+            ?: CANONICAL_BACKUP_FILE_NAME
         ExportService.saveSafetySnapshot(appContext, finalJson)
 
         var driveFileId = ""
         var driveFolderId = ""
-        var statusNote = "Saved local v2 snapshot ($fileName; ${workers.size} workers, ${txs.size} transactions)."
+        var statusNote = "Saved local v2 snapshot ($targetFileName; ${workers.size} workers, ${txs.size} transactions)."
 
         if (action.uploadToDrive) {
+            val preferredFileId = KeystoreSecretStore.loadDriveBackupFileId(appContext)
+                .ifBlank { profile.driveBackupFileId }
+            val preferredFolderId = KeystoreSecretStore.loadDriveFolderId(appContext)
+                .ifBlank { profile.driveFolderId }
             when (val authState = GoogleDriveBackupService.checkOrRequestAuthorization(context)) {
                 is DriveAuthState.Authorized -> {
                     val uploaded = withContext(Dispatchers.IO) {
                         runCatching {
-                            GoogleDriveBackupService.uploadVersionedBackup(authState.accessToken, fileName, finalJson)
+                            GoogleDriveBackupService.upsertSingleBackupFile(
+                                accessToken = authState.accessToken,
+                                preferredFileId = preferredFileId,
+                                preferredFolderId = preferredFolderId,
+                                fileName = targetFileName,
+                                jsonContent = finalJson
+                            )
                         }
                     }
                     uploaded.onSuccess { res ->
                         driveFileId = res.fileId
                         driveFolderId = res.folderId
-                        statusNote = "Uploaded encrypted backup $fileName to Google Drive (Bharat Traders folder)."
+                        KeystoreSecretStore.saveDriveBackupFileId(appContext, res.fileId)
+                        if (res.folderId.isNotBlank()) {
+                            KeystoreSecretStore.saveDriveFolderId(appContext, res.folderId)
+                        }
+                        statusNote = if (res.updatedExisting) {
+                            "Updated existing Google Drive backup file (${res.fileName})."
+                        } else {
+                            "Created canonical Google Drive backup file (${res.fileName}). Future backups will update this same file."
+                        }
                     }.onFailure { err ->
-                        statusNote = "Saved locally, but Drive upload failed: ${err.localizedMessage ?: "error"}."
+                        statusNote = "Saved locally, but Drive update failed: ${err.localizedMessage ?: "error"}."
                     }
                 }
                 is DriveAuthState.NeedsConsent -> {
-                    statusNote = "Saved local snapshot. Google Drive OAuth permission is required — open Drive Backup to connect and upload."
+                    statusNote = "Saved local snapshot. Google Drive OAuth permission is required — open Drive Backup to connect and update."
                 }
                 is DriveAuthState.Error -> {
                     statusNote = "Saved local snapshot. Drive unavailable: ${authState.message}"
@@ -604,7 +633,7 @@ class AiAccountantViewModel(
         }
 
         ledgerVm.recordBackup(
-            fileName = fileName,
+            fileName = targetFileName,
             encrypted = action.encrypt,
             checksum = plainChecksum,
             status = "success",
