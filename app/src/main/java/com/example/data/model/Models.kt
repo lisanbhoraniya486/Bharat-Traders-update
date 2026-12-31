@@ -88,6 +88,7 @@ enum class NavTab {
     WORKERS,
     WORKER_LEDGER,
     TRANSACTIONS,
+    APMC,
     REPORTS,
     BACKUP,
     AI,
@@ -285,7 +286,7 @@ data class ToastItem(
     val message: String
 )
 
-enum class ToastType { SUCCESS, ERROR, INFO }
+enum class ToastType { SUCCESS, WARNING, ERROR, INFO }
 
 sealed interface DataUiState<out T> {
     data object Loading : DataUiState<Nothing>
@@ -547,7 +548,12 @@ data class AiMessage(
     val toolTrace: List<String> = emptyList(),
     val workerChoices: List<AiWorkerChoice> = emptyList(),
     val pendingActions: List<AiPendingAction> = emptyList(),
-    val choicePrompt: String? = null
+    val choicePrompt: String? = null,
+    val conversationId: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val syncStatus: AiMessageSyncStatus = AiMessageSyncStatus.SYNCED,
+    val recordChoices: List<OperatorRecordChoice> = emptyList(),
+    val universalOps: List<UniversalPendingOp> = emptyList()
 )
 
 data class LedgerTotals(
@@ -583,6 +589,9 @@ data class AiTurnResult(
     val toolTrace: List<String>,
     val workerChoices: List<AiWorkerChoice>,
     val choicePrompt: String?,
-    val pendingActions: List<AiPendingAction>
+    val pendingActions: List<AiPendingAction>,
+    val recordChoices: List<OperatorRecordChoice> = emptyList(),
+    val universalOps: List<UniversalPendingOp> = emptyList(),
+    val missingWorkflowProposal: PendingWorkflow? = null
 )
 

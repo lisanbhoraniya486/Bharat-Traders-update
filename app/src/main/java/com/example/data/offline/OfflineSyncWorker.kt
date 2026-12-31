@@ -29,37 +29,67 @@ class OfflineSyncWorker(
     override suspend fun doWork(): Result {
         val user = Firebase.auth.currentUser ?: return Result.success()
         val db = FirebaseFirestore.getInstance(applicationContext.getString(R.string.firestore_database_id))
-        val dao = OfflineQueueDatabase.getInstance(applicationContext).queueDao()
-        if (dao.getPendingFifo(user.uid).isEmpty()) return Result.success()
+        val roomDb = OfflineQueueDatabase.getInstance(applicationContext)
+        val dao = roomDb.queueDao()
+        val apmcDao = roomDb.apmcQueueDao()
+        val hasWorkerPending = dao.getPendingFifo(user.uid).isNotEmpty()
+        val hasApmcPending = apmcDao.getPendingFifo(user.uid).isNotEmpty()
+        if (!hasWorkerPending && !hasApmcPending) return Result.success()
 
         return try {
-            val workers = db.collection("users").document(user.uid).collection("workers")
-                .whereEqualTo("ownerId", user.uid)
-                .get().await()
-                .documents.mapNotNull { doc ->
-                    doc.toObject(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
-                }
-            val txs = db.collection("users").document(user.uid).collection("transactions")
-                .whereEqualTo("ownerId", user.uid)
-                .get().await()
-                .documents.mapNotNull { doc ->
-                    doc.toObject(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
-                }
+            val backend = TrustedLedgerBackend()
+            var anyFailed = false
 
-            val syncRepo = OfflineSyncRepository(
-                dao = dao,
-                backend = TrustedLedgerBackend(),
-                ledgerRepo = LedgerRepository(db)
-            )
-            val report = syncRepo.flushPendingFifo(
-                ownerId = user.uid,
-                actorEmail = user.email.orEmpty(),
-                workersSnapshot = workers,
-                transactionsSnapshot = txs
-            )
-            if (report.failedCount > 0) Result.retry() else Result.success()
+            if (hasWorkerPending) {
+                val workers = db.collection("users").document(user.uid).collection("workers")
+                    .whereEqualTo("ownerId", user.uid)
+                    .get().await()
+                    .documents.mapNotNull { doc ->
+                        doc.toObject(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                    }
+                val txs = db.collection("users").document(user.uid).collection("transactions")
+                    .whereEqualTo("ownerId", user.uid)
+                    .get().await()
+                    .documents.mapNotNull { doc ->
+                        doc.toObject(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+                    }
+
+                val syncRepo = OfflineSyncRepository(
+                    dao = dao,
+                    backend = backend,
+                    ledgerRepo = LedgerRepository(db)
+                )
+                val report = syncRepo.flushPendingFifo(
+                    ownerId = user.uid,
+                    actorEmail = user.email.orEmpty(),
+                    workersSnapshot = workers,
+                    transactionsSnapshot = txs
+                )
+                if (report.failedCount > 0) anyFailed = true
+            }
+
+            if (hasApmcPending) {
+                val apmcRepo = com.example.data.repository.ApmcRepository(db)
+                val snap = apmcRepo.fetchBackupSnapshot(user.uid)
+                val apmcSync = ApmcOfflineSyncRepository(
+                    dao = apmcDao,
+                    backend = backend,
+                    apmcRepo = apmcRepo
+                )
+                val apmcReport = apmcSync.flushPendingFifo(
+                    ownerId = user.uid,
+                    salesSnapshot = snap.sales,
+                    allocationsSnapshot = snap.saleAllocations,
+                    farmerPaymentsSnapshot = snap.farmerPayments,
+                    buyerPaymentsSnapshot = snap.buyerPayments,
+                    expensesSnapshot = snap.expenses
+                )
+                if (apmcReport.failedCount > 0) anyFailed = true
+            }
+
+            if (anyFailed) Result.retry() else Result.success()
         } catch (_: Exception) {
             Result.retry()
         }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.i18n.ApmcStrings
 import com.example.data.i18n.tr
 import com.example.data.model.AppLanguage
 import com.example.data.model.BusinessProfile
@@ -351,6 +353,44 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.forestPrimary
                     )
+                }
+            }
+        }
+
+        // 4b. APMC Mandi Hub Entry Card (strictly separate from Workers)
+        item {
+            Surface(
+                onClick = { onNavigate(NavTab.APMC) },
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, Gold400.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth().testTag("dashboard_apmc_strip")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.goldSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Storefront, contentDescription = null, tint = palette.goldText, modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(ApmcStrings.tr(lang, "apmcTitle"), style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                        Text(
+                            text = ApmcStrings.tr(lang, "apmcSubtitle"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = palette.forestPrimary, modifier = Modifier.size(18.dp))
                 }
             }
         }

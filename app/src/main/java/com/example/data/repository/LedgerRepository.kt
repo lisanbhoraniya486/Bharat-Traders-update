@@ -118,14 +118,15 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         require(uid.isNotBlank())
         emitAll(
             auditCol(uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(200)
+                .whereEqualTo("ownerId", uid)
                 .snapshots()
                 .map { snap ->
                     snap.documents.mapNotNull { doc ->
                         doc.toObject(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                             ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
                     }
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                        .take(200)
                 }
                 .handleListenError(uid, "users/$uid/auditLogs")
         )
@@ -135,14 +136,15 @@ class LedgerRepository(private val db: FirebaseFirestore) {
         require(uid.isNotBlank())
         emitAll(
             backupsCol(uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(50)
+                .whereEqualTo("ownerId", uid)
                 .snapshots()
                 .map { snap ->
                     snap.documents.mapNotNull { doc ->
                         doc.toObject(BackupRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                             ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
                     }
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                        .take(50)
                 }
                 .handleListenError(uid, "users/$uid/backupHistory")
         )

@@ -92,6 +92,8 @@ fun DriveBackupScreen(
     auditLogs: List<AuditLog>,
     backupHistory: List<BackupRecord>,
     lang: AppLanguage,
+    apmcSnapshot: com.example.data.export.ApmcBackupSnapshot = com.example.data.export.ApmcBackupSnapshot(),
+    existingApmcIds: Map<String, Set<String>> = emptyMap(),
     onRecordBackup: (
         fileName: String,
         encrypted: Boolean,
@@ -113,6 +115,8 @@ fun DriveBackupScreen(
     var passphrase by remember { mutableStateOf("") }
     var pendingSavePayload by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var manualStatus by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreRaw by remember { mutableStateOf<String?>(null) }
+    var pendingRestorePreview by remember { mutableStateOf<com.example.data.export.BackupRestorePreview?>(null) }
 
     // Mode B — Automatic Cloud Backup (Google Drive OAuth + WorkManager) state
     var driveAccessToken by remember { mutableStateOf<String?>(null) }
@@ -170,7 +174,7 @@ fun DriveBackupScreen(
             try {
                 context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
                 onRecordBackup(fileName, encryptEnabled, checksum, "success", "", "", "")
-                manualStatus = "Saved v2 backup $fileName (${workers.size} workers, ${transactions.size} transactions)."
+                manualStatus = "Saved v3 backup $fileName (${workers.size} workers, ${transactions.size} tx, ${apmcSnapshot.totalRecords} APMC)."
             } catch (e: Exception) {
                 onRecordBackup(fileName, encryptEnabled, checksum, "failed", e.localizedMessage ?: "Write failed", "", "")
                 manualStatus = e.localizedMessage ?: "Backup write failed."
@@ -183,39 +187,125 @@ fun DriveBackupScreen(
         if (uri != null) {
             try {
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
-                onRestoreJson(raw, passphrase.ifBlank { null }) { msg -> manualStatus = msg }
+                val decoded = ExportService.decodeAndVerifyBackup(
+                    rawJson = raw,
+                    expectedOwnerId = profile.ownerId,
+                    passphrase = passphrase.ifBlank { null }
+                )
+                when (decoded) {
+                    is ExportService.BackupDecodeResult.Failure -> manualStatus = decoded.reason
+                    is ExportService.BackupDecodeResult.Success -> {
+                        pendingRestoreRaw = raw
+                        pendingRestorePreview = com.example.data.export.ApmcBackupCodec.computeRestorePreview(
+                            decoded = decoded,
+                            existingWorkerIds = workers.map { it.id }.toSet(),
+                            existingTxIds = transactions.map { it.id }.toSet(),
+                            existingApmcIds = existingApmcIds
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 manualStatus = e.localizedMessage ?: "Unable to read backup file."
             }
         }
     }
 
+    pendingRestorePreview?.let { preview ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                pendingRestorePreview = null
+                pendingRestoreRaw = null
+            },
+            title = { Text("Preview Backup Restore (v${preview.schemaVersion})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Workers: +${preview.newWorkers} new (${preview.skippedWorkers} existing skipped)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Transactions: +${preview.newTransactions} new (${preview.skippedTransactions} existing skipped)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "APMC Records (14 collections): +${preview.totalNewApmc} new (${preview.totalSkippedApmc} skipped)",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    if (preview.newApmcByCollection.isNotEmpty()) {
+                        Text(
+                            preview.newApmcByCollection.entries.joinToString(", ") { "${it.key}: +${it.value}" },
+                            fontFamily = IbmPlexMonoFamily,
+                            fontSize = 10.sp,
+                            color = palette.muted
+                        )
+                    }
+                    preview.warnings.forEach { w ->
+                        Text("Warning: $w", style = MaterialTheme.typography.bodySmall, color = palette.goldText)
+                    }
+                    preview.validationErrors.forEach { err ->
+                        Text("Error: $err", style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                    }
+                    Text(
+                        "Existing records are never overwritten. A full pre-restore safety snapshot is saved locally before restoring.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.muted
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = preview.canProceed,
+                    onClick = {
+                        val raw = pendingRestoreRaw
+                        pendingRestorePreview = null
+                        pendingRestoreRaw = null
+                        if (raw != null) {
+                            onRestoreJson(raw, passphrase.ifBlank { null }) { msg -> manualStatus = msg }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Forest800, contentColor = Gold300),
+                    modifier = Modifier.testTag("confirm_restore_button")
+                ) { Text("Restore Safely") }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        pendingRestorePreview = null
+                        pendingRestoreRaw = null
+                    }
+                ) { Text(tr(lang, "cancel")) }
+            }
+        )
+    }
+
     fun prepareBackupPayload(encrypt: Boolean, chosenPass: String): Triple<String, String, String>? {
         if (encrypt && chosenPass.trim().length < 6) {
-            manualStatus = "Enter a passphrase (at least 6 characters) to encrypt the v2 backup."
+            manualStatus = "Enter a passphrase (at least 6 characters) to encrypt the v3 backup."
             return null
         }
-        val (plainJson, checksum) = ExportService.buildBackupJsonV2(
+        val (plainJson, checksum) = ExportService.buildBackupJsonV3(
             ownerId = profile.ownerId,
             profile = profile,
             workers = workers,
             transactions = transactions,
-            auditLogs = auditLogs
+            auditLogs = auditLogs,
+            apmc = apmcSnapshot
         )
         val finalJson = if (encrypt) {
-            ExportService.encryptAesGcmV2(
+            ExportService.encryptAesGcmV3(
                 plainText = plainJson,
                 ownerId = profile.ownerId,
                 workerCount = workers.size,
                 txCount = transactions.size,
                 auditCount = auditLogs.size,
+                apmcCounts = apmcSnapshot.collectionCounts(),
                 passphrase = chosenPass.trim()
             )
         } else {
             plainJson
         }
         val ext = if (encrypt) "enc.json" else "json"
-        val name = "bharat-traders-hisab-v2-${MoneyUtil.todayISO()}.$ext"
+        val name = "bharat-traders-hisab-v3-${MoneyUtil.todayISO()}.$ext"
         return Triple(name, finalJson, checksum)
     }
 
@@ -246,7 +336,7 @@ fun DriveBackupScreen(
             return
         }
         isDriveBusy = true
-        driveAuthNotice = "Preparing encrypted v2 snapshot..."
+        driveAuthNotice = "Preparing encrypted v3 snapshot (Workers + 14 APMC collections)..."
         scope.launch {
             try {
                 val token = driveAccessToken ?: when (val auth = GoogleDriveBackupService.checkOrRequestAuthorization(context)) {
@@ -262,15 +352,16 @@ fun DriveBackupScreen(
                     }
                 }
                 val (plainJson, checksum) = withContext(Dispatchers.Default) {
-                    ExportService.buildBackupJsonV2(profile.ownerId, profile, workers, transactions, auditLogs)
+                    ExportService.buildBackupJsonV3(profile.ownerId, profile, workers, transactions, auditLogs, apmcSnapshot)
                 }
                 val encryptedJson = withContext(Dispatchers.Default) {
-                    ExportService.encryptAesGcmV2(
+                    ExportService.encryptAesGcmV3(
                         plainText = plainJson,
                         ownerId = profile.ownerId,
                         workerCount = workers.size,
                         txCount = transactions.size,
                         auditCount = auditLogs.size,
+                        apmcCounts = apmcSnapshot.collectionCounts(),
                         passphrase = activePass
                     )
                 }
@@ -349,7 +440,7 @@ fun DriveBackupScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.forestPrimary, modifier = Modifier.size(18.dp))
-                            Text("${tr(lang, "aesEncrypt")} (v2 · PBKDF2 210k)", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                            Text("${tr(lang, "aesEncrypt")} (v3 · PBKDF2 210k)", style = MaterialTheme.typography.titleSmall, color = palette.ink)
                         }
                         Switch(checked = encryptEnabled, onCheckedChange = { encryptEnabled = it })
                     }
@@ -365,7 +456,7 @@ fun DriveBackupScreen(
                     )
 
                     Text(
-                        text = "${tr(lang, "backupContains")}: ${workers.size} ${tr(lang, "workers")} • ${transactions.size} ${tr(lang, "transactions")} • ${auditLogs.size} logs · Dual SHA-256 verified.",
+                        text = "${tr(lang, "backupContains")}: ${workers.size} ${tr(lang, "workers")} • ${transactions.size} ${tr(lang, "transactions")} • ${apmcSnapshot.totalRecords} APMC (14 collections) • ${auditLogs.size} logs · Dual SHA-256 verified.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.muted
                     )

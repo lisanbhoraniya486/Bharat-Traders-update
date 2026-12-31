@@ -2,158 +2,152 @@
   "entities": {
     "BusinessProfile": {
       "title": "BusinessProfile",
-      "description": "Owner business profile, numbering counters, UI preferences, and backup metadata.",
+      "description": "Owner business profile, numbering counters (Workers & APMC), UI preferences, and backup metadata.",
       "type": "object",
-      "properties": {
-        "ownerId": { "type": "string" },
-        "ownerEmail": { "type": "string" },
-        "ownerName": { "type": "string" },
-        "businessName": { "type": "string" },
-        "mobile": { "type": "string" },
-        "address": { "type": "string" },
-        "village": { "type": "string" },
-        "district": { "type": "string" },
-        "state": { "type": "string" },
-        "pinCode": { "type": "string" },
-        "currency": { "type": "string", "enum": ["INR"] },
-        "dateFormat": { "type": "string", "enum": ["DD-MM-YYYY"] },
-        "language": { "type": "string", "enum": ["en", "gu", "hi"] },
-        "theme": { "type": "string", "enum": ["light", "dark"] },
-        "pdfFooterNote": { "type": "string" },
-        "whatsappTemplate": { "type": "string" },
-        "nextWorkerNumber": { "type": "integer" },
-        "nextTxNumber": { "type": "integer" },
-        "autoBackupFrequency": { "type": "string", "enum": ["off", "once", "daily", "weekly", "weekend"] },
-        "backupDays": { "type": "string" },
-        "driveBackupFileId": { "type": "string" },
-        "driveFolderId": { "type": "string" },
-        "lastBackupAt": { "type": "string" },
-        "lastBackupFileName": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
-      },
       "required": ["ownerId", "businessName", "currency", "dateFormat", "language", "theme", "nextWorkerNumber", "nextTxNumber", "autoBackupFrequency", "createdAt", "updatedAt"]
     },
     "Worker": {
       "title": "Worker",
-      "description": "Worker ledger account with integer-paise balance rollups.",
+      "description": "Worker ledger account with integer-paise balance rollups (strictly separate from Farmers/Buyers).",
       "type": "object",
-      "properties": {
-        "ownerId": { "type": "string" },
-        "workerCode": { "type": "string" },
-        "fullName": { "type": "string" },
-        "mobile": { "type": "string" },
-        "village": { "type": "string" },
-        "fatherOrHusbandName": { "type": "string" },
-        "address": { "type": "string" },
-        "district": { "type": "string" },
-        "state": { "type": "string" },
-        "pinCode": { "type": "string" },
-        "joiningDate": { "type": "string" },
-        "workType": { "type": "string" },
-        "notes": { "type": "string" },
-        "openingBalancePaise": { "type": "integer" },
-        "totalCreditPaise": { "type": "integer" },
-        "totalDebitPaise": { "type": "integer" },
-        "totalPaymentsPaise": { "type": "integer" },
-        "outstandingBalancePaise": { "type": "integer" },
-        "transactionCount": { "type": "integer" },
-        "lastTransactionDate": { "type": "string" },
-        "status": { "type": "string", "enum": ["active", "inactive"] },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
-      },
       "required": ["ownerId", "workerCode", "fullName", "mobile", "village", "openingBalancePaise", "totalCreditPaise", "totalDebitPaise", "totalPaymentsPaise", "outstandingBalancePaise", "transactionCount", "status", "createdAt", "updatedAt"]
     },
     "Transaction": {
       "title": "Transaction",
-      "description": "Financial ledger transaction stored in positive integer paise.",
+      "description": "Worker ledger transaction stored in positive integer paise.",
       "type": "object",
-      "properties": {
-        "ownerId": { "type": "string" },
-        "txCode": { "type": "string" },
-        "workerId": { "type": "string" },
-        "workerName": { "type": "string" },
-        "workerCode": { "type": "string" },
-        "workerVillage": { "type": "string" },
-        "type": { "type": "string", "enum": ["CREDIT", "DEBIT", "PAYMENT"] },
-        "amountPaise": { "type": "integer" },
-        "date": { "type": "string" },
-        "time": { "type": "string" },
-        "description": { "type": "string" },
-        "workDetails": { "type": "string" },
-        "paymentMethod": { "type": "string", "enum": ["", "Cash", "UPI", "Bank Transfer", "Other"] },
-        "referenceNumber": { "type": "string" },
-        "notes": { "type": "string" },
-        "status": { "type": "string", "enum": ["active", "reversed"] },
-        "reversalReason": { "type": "string" },
-        "clientRequestId": { "type": "string" },
-        "createdBy": { "type": "string" },
-        "updatedBy": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
-      },
       "required": ["ownerId", "txCode", "workerId", "workerName", "workerCode", "type", "amountPaise", "date", "description", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "Farmer": {
+      "title": "Farmer",
+      "description": "APMC farmer party with integer-gram and integer-paise aggregates.",
+      "type": "object",
+      "required": ["id", "ownerId", "farmerCode", "fullName", "village", "mobile", "totalArrivedGrams", "totalSoldGrams", "totalGrossSalePaise", "totalCommissionPaise", "totalDeductionsPaise", "totalPayablePaise", "totalPaidPaise", "outstandingPayablePaise", "arrivalCount", "saleCount", "paymentCount", "status", "createdAt", "updatedAt"]
+    },
+    "Buyer": {
+      "title": "Buyer",
+      "description": "APMC buyer/trader party with integer-gram and integer-paise receivable aggregates.",
+      "type": "object",
+      "required": ["id", "ownerId", "buyerCode", "businessName", "ownerName", "mobile", "village", "totalPurchasedGrams", "totalPurchasePaise", "totalReceivedPaise", "outstandingReceivablePaise", "purchaseCount", "paymentCount", "status", "createdAt", "updatedAt"]
+    },
+    "Commodity": {
+      "title": "Commodity",
+      "description": "Agricultural commodity master with effective-dated basis-point or fixed commission rules.",
+      "type": "object",
+      "required": ["id", "ownerId", "code", "name", "defaultUnit", "commissionType", "commissionRateBps", "commissionFixedPaise", "effectiveFrom", "commissionHistory", "status", "createdAt", "updatedAt"]
+    },
+    "CashBankAccount": {
+      "title": "CashBankAccount",
+      "description": "Cash, Bank, or UPI account tracking live integer-paise balance.",
+      "type": "object",
+      "required": ["id", "ownerId", "accountCode", "name", "accountType", "openingBalancePaise", "currentBalancePaise", "status", "createdAt", "updatedAt"]
+    },
+    "Arrival": {
+      "title": "Arrival",
+      "description": "APMC farmer arrival lot tracked in integer grams.",
+      "type": "object",
+      "required": ["id", "ownerId", "arrivalCode", "farmerId", "farmerCode", "farmerName", "commodityId", "commodityName", "date", "unit", "bagCount", "grossWeightGrams", "deductionGrams", "netWeightGrams", "soldWeightGrams", "reservedWeightGrams", "remainingWeightGrams", "status", "createdAt", "updatedAt"]
+    },
+    "ArrivalWeight": {
+      "title": "ArrivalWeight",
+      "description": "Immutable weighment slip belonging to an arrival lot.",
+      "type": "object",
+      "required": ["id", "ownerId", "arrivalId", "date", "bagCount", "grossWeightGrams", "deductionGrams", "netWeightGrams", "createdAt"]
+    },
+    "ApmcSale": {
+      "title": "ApmcSale",
+      "description": "Auction/sale record splitting an arrival lot across buyer allocations with commission and net farmer payable.",
+      "type": "object",
+      "required": ["id", "ownerId", "saleCode", "arrivalId", "arrivalCode", "farmerId", "farmerCode", "farmerName", "commodityId", "commodityName", "date", "unit", "totalWeightGrams", "grossSalePaise", "commissionType", "commissionRateBps", "commissionFixedPaise", "commissionPaise", "commissionOverridden", "otherDeductionsPaise", "netFarmerPayablePaise", "allocationCount", "status", "createdAt", "updatedAt"]
+    },
+    "SaleAllocation": {
+      "title": "SaleAllocation",
+      "description": "Buyer-level invoice line created by an APMC sale.",
+      "type": "object",
+      "required": ["id", "ownerId", "saleId", "saleCode", "arrivalId", "farmerId", "farmerName", "buyerId", "buyerCode", "buyerBusinessName", "commodityId", "commodityName", "date", "dueDate", "unit", "quantityGrams", "ratePaisePerUnit", "grossAmountPaise", "collectedPaise", "outstandingPaise", "status", "createdAt", "updatedAt"]
+    },
+    "FarmerSettlement": {
+      "title": "FarmerSettlement",
+      "description": "Settlement record generated atomically per sale.",
+      "type": "object",
+      "required": ["id", "ownerId", "settlementCode", "saleId", "saleCode", "arrivalId", "farmerId", "farmerCode", "farmerName", "commodityName", "date", "grossSalePaise", "commissionPaise", "otherDeductionsPaise", "netPayablePaise", "status", "createdAt", "updatedAt"]
+    },
+    "FarmerPayment": {
+      "title": "FarmerPayment",
+      "description": "Payment/advance disbursed to a farmer from a Cash/Bank/UPI account.",
+      "type": "object",
+      "required": ["id", "ownerId", "paymentCode", "farmerId", "farmerCode", "farmerName", "accountId", "accountName", "date", "amountPaise", "paymentMethod", "isAdvance", "status", "createdAt", "updatedAt"]
+    },
+    "BuyerPayment": {
+      "title": "BuyerPayment",
+      "description": "Payment collected from a buyer and allocated FIFO across open invoices.",
+      "type": "object",
+      "required": ["id", "ownerId", "paymentCode", "buyerId", "buyerCode", "buyerBusinessName", "accountId", "accountName", "date", "amountPaise", "allocatedPaise", "unallocatedPaise", "paymentMethod", "allocations", "status", "createdAt", "updatedAt"]
+    },
+    "CommissionRecord": {
+      "title": "CommissionRecord",
+      "description": "Commission revenue record tied to a sale.",
+      "type": "object",
+      "required": ["id", "ownerId", "saleId", "saleCode", "arrivalId", "farmerId", "farmerName", "commodityId", "commodityName", "date", "grossSalePaise", "commissionType", "commissionRateBps", "commissionFixedPaise", "commissionPaise", "overridden", "status", "createdAt", "updatedAt"]
+    },
+    "ExpenseRecord": {
+      "title": "ExpenseRecord",
+      "description": "Business expense or other income linked to a Cash/Bank/UPI account.",
+      "type": "object",
+      "required": ["id", "ownerId", "expenseCode", "kind", "category", "accountId", "accountName", "date", "amountPaise", "paymentMethod", "description", "status", "createdAt", "updatedAt"]
+    },
+    "AccountingEntry": {
+      "title": "AccountingEntry",
+      "description": "Immutable balanced double-entry journal entry (totalDebitPaise == totalCreditPaise).",
+      "type": "object",
+      "required": ["id", "ownerId", "entryCode", "date", "refType", "refId", "description", "totalDebitPaise", "totalCreditPaise", "lines", "isReversal", "reversesEntryId", "status", "createdAt"]
     },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "Immutable append-only audit trail for worker, transaction, backup, and settings events.",
+      "description": "Immutable append-only audit trail across Worker, APMC, backup, and settings events.",
       "type": "object",
-      "properties": {
-        "ownerId": { "type": "string" },
-        "action": { "type": "string" },
-        "entityType": { "type": "string", "enum": ["worker", "transaction", "backup", "settings"] },
-        "entityId": { "type": "string" },
-        "summary": { "type": "string" },
-        "previousSnapshot": { "type": "string" },
-        "newSnapshot": { "type": "string" },
-        "actorUid": { "type": "string" },
-        "actorEmail": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
-      },
       "required": ["ownerId", "action", "entityType", "entityId", "summary", "actorUid", "createdAt"]
     },
     "BackupRecord": {
       "title": "BackupRecord",
       "description": "Metadata record of each encrypted or plain JSON backup export attempt.",
       "type": "object",
-      "properties": {
-        "ownerId": { "type": "string" },
-        "fileName": { "type": "string" },
-        "format": { "type": "string", "enum": ["json"] },
-        "encrypted": { "type": "boolean" },
-        "workerCount": { "type": "integer" },
-        "transactionCount": { "type": "integer" },
-        "checksum": { "type": "string" },
-        "status": { "type": "string", "enum": ["success", "failed"] },
-        "errorMessage": { "type": "string" },
-        "driveFileId": { "type": "string" },
-        "driveFolderId": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
-      },
       "required": ["ownerId", "fileName", "format", "encrypted", "workerCount", "transactionCount", "status", "createdAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "Persistent AI Accountant conversation thread with workflow state.",
+      "type": "object",
+      "required": ["id", "ownerId", "title", "lastMessagePreview", "messageCount", "lastActiveAtMs", "status", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Persistent AI message with immutable role/content/createdAtMs and mutable metaJson/syncStatus.",
+      "type": "object",
+      "required": ["id", "ownerId", "conversationId", "role", "content", "timestampLabel", "createdAtMs", "msgStatus", "syncStatus", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
-    "/users/{ownerId}/profile/main": {
-      "schema": { "$ref": "#/entities/BusinessProfile" },
-      "description": "Owner business profile and preferences."
-    },
-    "/users/{ownerId}/workers/{workerId}": {
-      "schema": { "$ref": "#/entities/Worker" },
-      "description": "Worker accounts belonging to the owner."
-    },
-    "/users/{ownerId}/transactions/{txId}": {
-      "schema": { "$ref": "#/entities/Transaction" },
-      "description": "Financial ledger transactions in integer paise."
-    },
-    "/users/{ownerId}/auditLogs/{logId}": {
-      "schema": { "$ref": "#/entities/AuditLog" },
-      "description": "Immutable append-only audit logs."
-    },
-    "/users/{ownerId}/backupHistory/{backupId}": {
-      "schema": { "$ref": "#/entities/BackupRecord" },
-      "description": "JSON backup export history metadata."
-    }
+    "/users/{ownerId}/profile/main": { "schema": { "$ref": "#/entities/BusinessProfile" }, "description": "Owner business profile and preferences." },
+    "/users/{ownerId}/workers/{workerId}": { "schema": { "$ref": "#/entities/Worker" }, "description": "Worker accounts." },
+    "/users/{ownerId}/transactions/{txId}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Worker ledger transactions." },
+    "/users/{ownerId}/farmers/{farmerId}": { "schema": { "$ref": "#/entities/Farmer" }, "description": "APMC farmers." },
+    "/users/{ownerId}/buyers/{buyerId}": { "schema": { "$ref": "#/entities/Buyer" }, "description": "APMC buyers." },
+    "/users/{ownerId}/commodities/{commodityId}": { "schema": { "$ref": "#/entities/Commodity" }, "description": "APMC commodities & commission rules." },
+    "/users/{ownerId}/cash_bank_accounts/{accountId}": { "schema": { "$ref": "#/entities/CashBankAccount" }, "description": "Cash/Bank/UPI accounts." },
+    "/users/{ownerId}/arrivals/{arrivalId}": { "schema": { "$ref": "#/entities/Arrival" }, "description": "APMC arrival lots." },
+    "/users/{ownerId}/arrival_weights/{weightId}": { "schema": { "$ref": "#/entities/ArrivalWeight" }, "description": "Immutable weighment slips." },
+    "/users/{ownerId}/sales/{saleId}": { "schema": { "$ref": "#/entities/ApmcSale" }, "description": "APMC sales." },
+    "/users/{ownerId}/sale_allocations/{allocId}": { "schema": { "$ref": "#/entities/SaleAllocation" }, "description": "Buyer invoice allocations." },
+    "/users/{ownerId}/farmer_settlements/{settlementId}": { "schema": { "$ref": "#/entities/FarmerSettlement" }, "description": "Farmer settlements." },
+    "/users/{ownerId}/farmer_payments/{paymentId}": { "schema": { "$ref": "#/entities/FarmerPayment" }, "description": "Farmer payments." },
+    "/users/{ownerId}/buyer_payments/{paymentId}": { "schema": { "$ref": "#/entities/BuyerPayment" }, "description": "Buyer collections." },
+    "/users/{ownerId}/commission_records/{recordId}": { "schema": { "$ref": "#/entities/CommissionRecord" }, "description": "Commission revenue records." },
+    "/users/{ownerId}/expenses/{expenseId}": { "schema": { "$ref": "#/entities/ExpenseRecord" }, "description": "Expenses & other income." },
+    "/users/{ownerId}/accounting_entries/{entryId}": { "schema": { "$ref": "#/entities/AccountingEntry" }, "description": "Immutable double-entry journals." },
+    "/users/{ownerId}/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable audit logs." },
+    "/users/{ownerId}/backupHistory/{backupId}": { "schema": { "$ref": "#/entities/BackupRecord" }, "description": "JSON backup history." },
+    "/users/{ownerId}/aiConversations/{conversationId}": { "schema": { "$ref": "#/entities/AiConversation" }, "description": "Persistent AI conversations." },
+    "/users/{ownerId}/aiConversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/AiMessage" }, "description": "Persistent AI messages." }
   }
 }

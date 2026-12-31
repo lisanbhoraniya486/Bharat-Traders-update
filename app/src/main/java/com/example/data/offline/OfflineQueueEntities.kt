@@ -47,3 +47,35 @@ data class QueuedOperationEntity(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
 )
+
+/**
+ * Durable Room entity for offline APMC operations (separate from Worker Ledger outbox).
+ * Tracks idempotency keys, expected server timestamps, sync state, and conflict snapshots.
+ */
+@Entity(
+    tableName = "offline_apmc_queue",
+    indices = [
+        Index(value = ["idempotencyKey"], unique = true),
+        Index(value = ["ownerId", "status", "createdAtMs"])
+    ]
+)
+data class ApmcQueuedOperationEntity(
+    @PrimaryKey val operationId: String,
+    val ownerId: String,
+    val idempotencyKey: String,
+    val collection: String,
+    val opType: String, // RECORD_SALE | REVERSE_SALE | RECORD_FARMER_PAYMENT | RECORD_BUYER_PAYMENT | RECORD_EXPENSE | RECORD_ARRIVAL | SAVE_FARMER | SAVE_BUYER | SAVE_COMMODITY | SAVE_ACCOUNT | ...
+    val targetDocId: String = "",
+    val summaryLabel: String = "",
+    val payloadJson: String,
+    val expectedUpdatedAtMs: Long = 0L,
+    val expectedVersionHash: String = "",
+    val status: String = "PENDING_SYNC", // PENDING_SYNC | SYNCING | SYNCED | CONFLICT | FAILED
+    val conflictMessage: String = "",
+    val serverDocCode: String = "",
+    val serverSnapshotJson: String = "",
+    val attemptCount: Int = 0,
+    val lastError: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)

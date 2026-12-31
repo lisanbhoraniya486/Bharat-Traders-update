@@ -32,11 +32,19 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function isOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
     function isValidTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
 
-    // --- Validation Blueprints ---
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // --- Legacy Worker & Profile Validation Blueprints ---
     function isValidBusinessProfile(data) {
       return data.ownerId is string && isValidId(data.ownerId) &&
              data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 140 &&
@@ -96,7 +104,7 @@ service cloud.firestore {
              data.workerCode is string && data.workerCode.size() >= 3 && data.workerCode.size() <= 24 &&
              data.type in ['CREDIT', 'DEBIT', 'PAYMENT'] &&
              data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 99999999999 &&
-             data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             isIsoDate(data.date) &&
              data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
              data.paymentMethod in ['', 'Cash', 'UPI', 'Bank Transfer', 'Other'] &&
              data.status in ['active', 'reversed'] &&
@@ -113,10 +121,15 @@ service cloud.firestore {
 
     function isValidAuditLog(data) {
       return data.ownerId is string && isValidId(data.ownerId) &&
-             data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
-             data.entityType in ['worker', 'transaction', 'backup', 'settings'] &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+             data.entityType in [
+               'worker', 'transaction', 'backup', 'settings',
+               'farmer', 'buyer', 'commodity', 'cash_bank_account',
+               'arrival', 'sale', 'farmer_payment', 'buyer_payment',
+               'expense', 'commission', 'accounting_entry', 'settlement', 'ai_chat'
+             ] &&
              data.entityId is string && data.entityId.size() <= 128 &&
-             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 320 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
              data.actorUid is string && isValidId(data.actorUid) &&
              isOptString(data, 'previousSnapshot', 2000) &&
              isOptString(data, 'newSnapshot', 2000) &&
@@ -137,6 +150,548 @@ service cloud.firestore {
              isOptString(data, 'driveFolderId', 180);
     }
 
+    // --- AI Chat Validators ---
+    function isValidAiConversation(data, ownerId, conversationId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'lastMessagePreview',
+          'messageCount', 'lastActiveAtMs', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'lastMessagePreview',
+          'messageCount', 'lastActiveAtMs', 'lastWorkerId',
+          'selectedWorkerJson', 'pendingIntentJson', 'pendingSlotDraftJson',
+          'pendingWorkflowJson', 'contextPartiesJson', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == conversationId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000 &&
+        data.lastActiveAtMs is int && data.lastActiveAtMs >= 0 &&
+        isOptString(data, 'lastWorkerId', 128) &&
+        isOptString(data, 'selectedWorkerJson', 2000) &&
+        isOptString(data, 'pendingIntentJson', 4000) &&
+        isOptString(data, 'pendingSlotDraftJson', 4000) &&
+        isOptString(data, 'pendingWorkflowJson', 16000) &&
+        isOptString(data, 'contextPartiesJson', 4000) &&
+        data.status in ['active', 'archived'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAiMessage(data, ownerId, conversationId, messageId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'conversationId', 'role', 'content',
+          'timestampLabel', 'createdAtMs', 'msgStatus', 'syncStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'conversationId', 'role', 'content',
+          'timestampLabel', 'createdAtMs', 'msgStatus', 'syncStatus',
+          'dataPeriod', 'toolTraceJson', 'metaJson', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == messageId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.conversationId is string && data.conversationId == conversationId && isValidId(data.conversationId) &&
+        data.role in ['user', 'assistant'] &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 20000 &&
+        data.timestampLabel is string && data.timestampLabel.size() <= 40 &&
+        data.createdAtMs is int && data.createdAtMs >= 0 &&
+        data.msgStatus in ['normal', 'success', 'error'] &&
+        data.syncStatus in ['synced', 'pending', 'failed'] &&
+        isOptString(data, 'dataPeriod', 160) &&
+        isOptString(data, 'toolTraceJson', 2000) &&
+        isOptString(data, 'metaJson', 200000) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- APMC Validators (strictly separate from Workers) ---
+    function isValidFarmer(data, ownerId, farmerId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'farmerCode', 'fullName', 'village', 'mobile',
+          'totalArrivedGrams', 'totalSoldGrams', 'totalGrossSalePaise',
+          'totalCommissionPaise', 'totalDeductionsPaise', 'totalPayablePaise',
+          'totalPaidPaise', 'outstandingPayablePaise', 'arrivalCount',
+          'saleCount', 'paymentCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'farmerCode', 'fullName', 'fatherName', 'village',
+          'mobile', 'address', 'bankName', 'bankAccountNumber', 'bankIfsc', 'notes',
+          'totalArrivedGrams', 'totalSoldGrams', 'totalGrossSalePaise',
+          'totalCommissionPaise', 'totalDeductionsPaise', 'totalPayablePaise',
+          'totalPaidPaise', 'outstandingPayablePaise', 'arrivalCount',
+          'saleCount', 'paymentCount', 'lastActivityDate', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == farmerId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.farmerCode is string && data.farmerCode.size() >= 3 && data.farmerCode.size() <= 24 && data.farmerCode.matches('^[A-Z0-9\\-]+$') &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 100 &&
+        data.mobile is string && (data.mobile.size() == 0 || (data.mobile.size() >= 7 && data.mobile.size() <= 20)) &&
+        isOptString(data, 'fatherName', 120) &&
+        isOptString(data, 'address', 240) &&
+        isOptString(data, 'bankName', 100) &&
+        isOptString(data, 'bankAccountNumber', 40) &&
+        isOptString(data, 'bankIfsc', 20) &&
+        isOptString(data, 'notes', 600) &&
+        isOptString(data, 'lastActivityDate', 20) &&
+        data.totalArrivedGrams is int && data.totalArrivedGrams >= 0 &&
+        data.totalSoldGrams is int && data.totalSoldGrams >= 0 &&
+        data.totalGrossSalePaise is int && data.totalGrossSalePaise >= 0 &&
+        data.totalCommissionPaise is int && data.totalCommissionPaise >= 0 &&
+        data.totalDeductionsPaise is int && data.totalDeductionsPaise >= 0 &&
+        data.totalPayablePaise is int && data.totalPayablePaise >= 0 &&
+        data.totalPaidPaise is int && data.totalPaidPaise >= 0 &&
+        data.outstandingPayablePaise is int &&
+        data.outstandingPayablePaise == (data.totalPayablePaise - data.totalPaidPaise) &&
+        data.arrivalCount is int && data.arrivalCount >= 0 &&
+        data.saleCount is int && data.saleCount >= 0 &&
+        data.paymentCount is int && data.paymentCount >= 0 &&
+        data.status in ['active', 'inactive'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBuyer(data, ownerId, buyerId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'buyerCode', 'businessName', 'ownerName', 'mobile',
+          'village', 'totalPurchasedGrams', 'totalPurchasePaise',
+          'totalReceivedPaise', 'outstandingReceivablePaise',
+          'purchaseCount', 'paymentCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'buyerCode', 'businessName', 'ownerName', 'mobile',
+          'address', 'village', 'gstin', 'notes', 'totalPurchasedGrams',
+          'totalPurchasePaise', 'totalReceivedPaise', 'outstandingReceivablePaise',
+          'purchaseCount', 'paymentCount', 'lastActivityDate', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == buyerId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.buyerCode is string && data.buyerCode.size() >= 3 && data.buyerCode.size() <= 24 && data.buyerCode.matches('^[A-Z0-9\\-]+$') &&
+        data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 140 &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
+        data.mobile is string && (data.mobile.size() == 0 || (data.mobile.size() >= 7 && data.mobile.size() <= 20)) &&
+        data.village is string && data.village.size() >= 1 && data.village.size() <= 100 &&
+        isOptString(data, 'address', 240) &&
+        isOptString(data, 'gstin', 20) &&
+        isOptString(data, 'notes', 600) &&
+        isOptString(data, 'lastActivityDate', 20) &&
+        data.totalPurchasedGrams is int && data.totalPurchasedGrams >= 0 &&
+        data.totalPurchasePaise is int && data.totalPurchasePaise >= 0 &&
+        data.totalReceivedPaise is int && data.totalReceivedPaise >= 0 &&
+        data.outstandingReceivablePaise is int &&
+        data.outstandingReceivablePaise == (data.totalPurchasePaise - data.totalReceivedPaise) &&
+        data.purchaseCount is int && data.purchaseCount >= 0 &&
+        data.paymentCount is int && data.paymentCount >= 0 &&
+        data.status in ['active', 'inactive'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCommodity(data, ownerId, commodityId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'code', 'name', 'defaultUnit', 'commissionType',
+          'commissionRateBps', 'commissionFixedPaise', 'effectiveFrom',
+          'commissionHistory', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'code', 'name', 'defaultUnit', 'commissionType',
+          'commissionRateBps', 'commissionFixedPaise', 'effectiveFrom',
+          'commissionHistory', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == commodityId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 24 && data.code.matches('^[A-Z0-9\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.defaultUnit in ['kg', 'quintal', 'tonne'] &&
+        data.commissionType in ['percent', 'fixed_per_unit', 'fixed_per_sale'] &&
+        data.commissionRateBps is int && data.commissionRateBps >= 0 && data.commissionRateBps <= 5000 &&
+        data.commissionFixedPaise is int && data.commissionFixedPaise >= 0 && data.commissionFixedPaise <= 100000000 &&
+        isIsoDate(data.effectiveFrom) &&
+        data.commissionHistory is list && data.commissionHistory.size() <= 30 &&
+        (data.commissionHistory.size() == 0 || (
+          data.commissionHistory[0] is map &&
+          data.commissionHistory[0].effectiveFrom is string &&
+          data.commissionHistory[0].commissionType in ['percent', 'fixed_per_unit', 'fixed_per_sale']
+        )) &&
+        data.status in ['active', 'inactive'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCashBankAccount(data, ownerId, accountId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'accountCode', 'name', 'accountType',
+          'openingBalancePaise', 'currentBalancePaise', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'accountCode', 'name', 'accountType',
+          'accountNumber', 'ifsc', 'openingBalancePaise', 'currentBalancePaise',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == accountId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.accountCode is string && data.accountCode.size() >= 2 && data.accountCode.size() <= 24 && data.accountCode.matches('^[A-Z0-9\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.accountType in ['cash', 'bank', 'upi'] &&
+        isOptString(data, 'accountNumber', 40) &&
+        isOptString(data, 'ifsc', 20) &&
+        data.openingBalancePaise is int &&
+        data.currentBalancePaise is int &&
+        data.status in ['active', 'inactive'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidArrival(data, ownerId, arrivalId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'arrivalCode', 'farmerId', 'farmerCode', 'farmerName',
+          'commodityId', 'commodityName', 'date', 'unit', 'bagCount',
+          'grossWeightGrams', 'deductionGrams', 'netWeightGrams',
+          'soldWeightGrams', 'reservedWeightGrams', 'remainingWeightGrams',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'arrivalCode', 'farmerId', 'farmerCode', 'farmerName',
+          'farmerVillage', 'commodityId', 'commodityName', 'variety', 'date', 'unit',
+          'bagCount', 'grossWeightGrams', 'deductionGrams', 'netWeightGrams',
+          'soldWeightGrams', 'reservedWeightGrams', 'remainingWeightGrams',
+          'qualityGrade', 'vehicleNumber', 'weighmentNote', 'notes',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == arrivalId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.arrivalCode is string && data.arrivalCode.size() >= 3 && data.arrivalCode.size() <= 32 && data.arrivalCode.matches('^[A-Z0-9\\-]+$') &&
+        data.farmerId is string && isValidId(data.farmerId) &&
+        data.farmerCode is string && data.farmerCode.size() >= 2 && data.farmerCode.size() <= 24 &&
+        data.farmerName is string && data.farmerName.size() >= 1 && data.farmerName.size() <= 120 &&
+        isOptString(data, 'farmerVillage', 100) &&
+        data.commodityId is string && isValidId(data.commodityId) &&
+        data.commodityName is string && data.commodityName.size() >= 1 && data.commodityName.size() <= 100 &&
+        isOptString(data, 'variety', 80) &&
+        isIsoDate(data.date) &&
+        data.unit in ['kg', 'quintal', 'tonne'] &&
+        data.bagCount is int && data.bagCount >= 0 && data.bagCount <= 1000000 &&
+        data.grossWeightGrams is int && data.grossWeightGrams > 0 && data.grossWeightGrams <= 10000000000 &&
+        data.deductionGrams is int && data.deductionGrams >= 0 && data.deductionGrams < data.grossWeightGrams &&
+        data.netWeightGrams is int && data.netWeightGrams == (data.grossWeightGrams - data.deductionGrams) &&
+        data.soldWeightGrams is int && data.soldWeightGrams >= 0 &&
+        data.reservedWeightGrams is int && data.reservedWeightGrams >= 0 &&
+        data.remainingWeightGrams is int && data.remainingWeightGrams >= 0 &&
+        data.remainingWeightGrams == (data.netWeightGrams - data.soldWeightGrams - data.reservedWeightGrams) &&
+        isOptString(data, 'qualityGrade', 60) &&
+        isOptString(data, 'vehicleNumber', 40) &&
+        isOptString(data, 'weighmentNote', 240) &&
+        isOptString(data, 'notes', 600) &&
+        data.status in ['open', 'partial', 'sold', 'closed'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidArrivalWeight(data, ownerId, weightId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'arrivalId', 'date', 'bagCount',
+          'grossWeightGrams', 'deductionGrams', 'netWeightGrams', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'arrivalId', 'date', 'bagCount',
+          'grossWeightGrams', 'deductionGrams', 'netWeightGrams',
+          'slipNumber', 'notes', 'createdAt'
+        ]) &&
+        data.id is string && data.id == weightId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.arrivalId is string && isValidId(data.arrivalId) &&
+        isIsoDate(data.date) &&
+        data.bagCount is int && data.bagCount >= 0 &&
+        data.grossWeightGrams is int && data.grossWeightGrams > 0 &&
+        data.deductionGrams is int && data.deductionGrams >= 0 && data.deductionGrams < data.grossWeightGrams &&
+        data.netWeightGrams is int && data.netWeightGrams == (data.grossWeightGrams - data.deductionGrams) &&
+        isOptString(data, 'slipNumber', 40) &&
+        isOptString(data, 'notes', 300) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSale(data, ownerId, saleId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'saleCode', 'arrivalId', 'arrivalCode',
+          'farmerId', 'farmerCode', 'farmerName', 'commodityId', 'commodityName',
+          'date', 'unit', 'totalWeightGrams', 'grossSalePaise',
+          'commissionType', 'commissionRateBps', 'commissionFixedPaise',
+          'commissionPaise', 'commissionOverridden', 'otherDeductionsPaise',
+          'netFarmerPayablePaise', 'allocationCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'saleCode', 'arrivalId', 'arrivalCode',
+          'farmerId', 'farmerCode', 'farmerName', 'commodityId', 'commodityName',
+          'date', 'unit', 'totalWeightGrams', 'grossSalePaise',
+          'commissionType', 'commissionRateBps', 'commissionFixedPaise',
+          'commissionPaise', 'commissionOverridden', 'overrideReason',
+          'otherDeductionsPaise', 'otherDeductionsNote', 'netFarmerPayablePaise',
+          'allocationCount', 'notes', 'status', 'reversalReason',
+          'stockRestoredOnReversal', 'idempotencyKey', 'createdBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == saleId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.saleCode is string && data.saleCode.size() >= 3 && data.saleCode.size() <= 32 && data.saleCode.matches('^[A-Z0-9\\-]+$') &&
+        data.arrivalId is string && isValidId(data.arrivalId) &&
+        data.farmerId is string && isValidId(data.farmerId) &&
+        data.commodityId is string && isValidId(data.commodityId) &&
+        isIsoDate(data.date) &&
+        data.unit in ['kg', 'quintal', 'tonne'] &&
+        data.totalWeightGrams is int && data.totalWeightGrams > 0 &&
+        data.grossSalePaise is int && data.grossSalePaise > 0 &&
+        data.commissionType in ['percent', 'fixed_per_unit', 'fixed_per_sale'] &&
+        data.commissionRateBps is int && data.commissionRateBps >= 0 && data.commissionRateBps <= 5000 &&
+        data.commissionFixedPaise is int && data.commissionFixedPaise >= 0 &&
+        data.commissionPaise is int && data.commissionPaise >= 0 && data.commissionPaise <= data.grossSalePaise &&
+        data.commissionOverridden is bool &&
+        isOptString(data, 'overrideReason', 240) &&
+        data.otherDeductionsPaise is int && data.otherDeductionsPaise >= 0 &&
+        isOptString(data, 'otherDeductionsNote', 240) &&
+        data.netFarmerPayablePaise is int && data.netFarmerPayablePaise >= 0 &&
+        data.netFarmerPayablePaise == (data.grossSalePaise - data.commissionPaise - data.otherDeductionsPaise) &&
+        data.allocationCount is int && data.allocationCount >= 1 && data.allocationCount <= 25 &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['active', 'reversed'] &&
+        isOptString(data, 'reversalReason', 240) &&
+        isOptBool(data, 'stockRestoredOnReversal') &&
+        isOptString(data, 'idempotencyKey', 120) &&
+        isOptString(data, 'createdBy', 180) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSaleAllocation(data, ownerId, allocId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'saleId', 'saleCode', 'arrivalId',
+          'farmerId', 'farmerName', 'buyerId', 'buyerCode', 'buyerBusinessName',
+          'commodityId', 'commodityName', 'date', 'dueDate', 'unit',
+          'quantityGrams', 'ratePaisePerUnit', 'grossAmountPaise',
+          'collectedPaise', 'outstandingPaise', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'saleId', 'saleCode', 'arrivalId',
+          'farmerId', 'farmerName', 'buyerId', 'buyerCode', 'buyerBusinessName',
+          'commodityId', 'commodityName', 'date', 'dueDate', 'unit',
+          'quantityGrams', 'ratePaisePerUnit', 'grossAmountPaise',
+          'collectedPaise', 'outstandingPaise', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == allocId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.saleId is string && isValidId(data.saleId) &&
+        data.arrivalId is string && isValidId(data.arrivalId) &&
+        data.farmerId is string && isValidId(data.farmerId) &&
+        data.buyerId is string && isValidId(data.buyerId) &&
+        data.commodityId is string && isValidId(data.commodityId) &&
+        isIsoDate(data.date) &&
+        isIsoDate(data.dueDate) &&
+        data.unit in ['kg', 'quintal', 'tonne'] &&
+        data.quantityGrams is int && data.quantityGrams > 0 &&
+        data.ratePaisePerUnit is int && data.ratePaisePerUnit > 0 &&
+        data.grossAmountPaise is int && data.grossAmountPaise > 0 &&
+        data.collectedPaise is int && data.collectedPaise >= 0 && data.collectedPaise <= data.grossAmountPaise &&
+        data.outstandingPaise is int && data.outstandingPaise >= 0 &&
+        (data.status == 'reversed'
+          ? data.outstandingPaise == 0
+          : data.outstandingPaise == (data.grossAmountPaise - data.collectedPaise)) &&
+        data.status in ['open', 'partial', 'paid', 'reversed'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFarmerSettlement(data, ownerId, settlementId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'settlementCode', 'saleId', 'saleCode', 'arrivalId',
+          'farmerId', 'farmerCode', 'farmerName', 'commodityName', 'date',
+          'grossSalePaise', 'commissionPaise', 'otherDeductionsPaise',
+          'netPayablePaise', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'settlementCode', 'saleId', 'saleCode', 'arrivalId',
+          'farmerId', 'farmerCode', 'farmerName', 'commodityName', 'date',
+          'grossSalePaise', 'commissionPaise', 'otherDeductionsPaise',
+          'netPayablePaise', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == settlementId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.saleId is string && isValidId(data.saleId) &&
+        data.farmerId is string && isValidId(data.farmerId) &&
+        isIsoDate(data.date) &&
+        data.grossSalePaise is int && data.grossSalePaise > 0 &&
+        data.commissionPaise is int && data.commissionPaise >= 0 &&
+        data.otherDeductionsPaise is int && data.otherDeductionsPaise >= 0 &&
+        data.netPayablePaise is int && data.netPayablePaise == (data.grossSalePaise - data.commissionPaise - data.otherDeductionsPaise) &&
+        data.status in ['active', 'reversed'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFarmerPayment(data, ownerId, paymentId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'paymentCode', 'farmerId', 'farmerCode', 'farmerName',
+          'accountId', 'accountName', 'date', 'amountPaise', 'paymentMethod',
+          'isAdvance', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'paymentCode', 'farmerId', 'farmerCode', 'farmerName',
+          'accountId', 'accountName', 'date', 'amountPaise', 'paymentMethod',
+          'referenceNumber', 'isAdvance', 'notes', 'status', 'reversalReason',
+          'idempotencyKey', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == paymentId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.paymentCode is string && data.paymentCode.size() >= 3 && data.paymentCode.size() <= 32 && data.paymentCode.matches('^[A-Z0-9\\-]+$') &&
+        data.farmerId is string && isValidId(data.farmerId) &&
+        data.accountId is string && isValidId(data.accountId) &&
+        isIsoDate(data.date) &&
+        data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 100000000000 &&
+        data.paymentMethod in ['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Other'] &&
+        isOptString(data, 'referenceNumber', 80) &&
+        data.isAdvance is bool &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['active', 'reversed'] &&
+        isOptString(data, 'reversalReason', 240) &&
+        isOptString(data, 'idempotencyKey', 120) &&
+        isOptString(data, 'createdBy', 180) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBuyerPayment(data, ownerId, paymentId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'paymentCode', 'buyerId', 'buyerCode', 'buyerBusinessName',
+          'accountId', 'accountName', 'date', 'amountPaise', 'allocatedPaise',
+          'unallocatedPaise', 'paymentMethod', 'allocations', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'paymentCode', 'buyerId', 'buyerCode', 'buyerBusinessName',
+          'accountId', 'accountName', 'date', 'amountPaise', 'allocatedPaise',
+          'unallocatedPaise', 'paymentMethod', 'referenceNumber', 'allocations',
+          'notes', 'status', 'reversalReason', 'idempotencyKey', 'createdBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == paymentId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.paymentCode is string && data.paymentCode.size() >= 3 && data.paymentCode.size() <= 32 && data.paymentCode.matches('^[A-Z0-9\\-]+$') &&
+        data.buyerId is string && isValidId(data.buyerId) &&
+        data.accountId is string && isValidId(data.accountId) &&
+        isIsoDate(data.date) &&
+        data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 100000000000 &&
+        data.allocatedPaise is int && data.allocatedPaise >= 0 && data.allocatedPaise <= data.amountPaise &&
+        data.unallocatedPaise is int && data.unallocatedPaise == (data.amountPaise - data.allocatedPaise) &&
+        data.paymentMethod in ['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Other'] &&
+        isOptString(data, 'referenceNumber', 80) &&
+        data.allocations is list && data.allocations.size() <= 25 &&
+        (data.allocations.size() == 0 || (
+          data.allocations[0] is map &&
+          data.allocations[0].allocationId is string &&
+          data.allocations[0].appliedPaise is int &&
+          data.allocations[0].appliedPaise > 0
+        )) &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['active', 'reversed'] &&
+        isOptString(data, 'reversalReason', 240) &&
+        isOptString(data, 'idempotencyKey', 120) &&
+        isOptString(data, 'createdBy', 180) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCommissionRecord(data, ownerId, recordId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'saleId', 'saleCode', 'arrivalId', 'farmerId',
+          'farmerName', 'commodityId', 'commodityName', 'date',
+          'grossSalePaise', 'commissionType', 'commissionRateBps',
+          'commissionFixedPaise', 'commissionPaise', 'overridden',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'saleId', 'saleCode', 'arrivalId', 'farmerId',
+          'farmerName', 'commodityId', 'commodityName', 'date',
+          'grossSalePaise', 'commissionType', 'commissionRateBps',
+          'commissionFixedPaise', 'commissionPaise', 'overridden',
+          'overrideReason', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == recordId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.saleId is string && isValidId(data.saleId) &&
+        data.commissionPaise is int && data.commissionPaise >= 0 &&
+        data.overridden is bool &&
+        isOptString(data, 'overrideReason', 240) &&
+        data.status in ['active', 'reversed'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidExpense(data, ownerId, expenseId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'expenseCode', 'kind', 'category', 'accountId',
+          'accountName', 'date', 'amountPaise', 'paymentMethod', 'description',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'expenseCode', 'kind', 'category', 'accountId',
+          'accountName', 'date', 'amountPaise', 'paymentMethod',
+          'referenceNumber', 'description', 'notes', 'status', 'reversalReason',
+          'idempotencyKey', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == expenseId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.expenseCode is string && data.expenseCode.size() >= 3 && data.expenseCode.size() <= 32 && data.expenseCode.matches('^[A-Z0-9\\-]+$') &&
+        data.kind in ['expense', 'other_income'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.accountId is string && isValidId(data.accountId) &&
+        isIsoDate(data.date) &&
+        data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 100000000000 &&
+        data.paymentMethod in ['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Other'] &&
+        isOptString(data, 'referenceNumber', 80) &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
+        isOptString(data, 'notes', 500) &&
+        data.status in ['active', 'reversed'] &&
+        isOptString(data, 'reversalReason', 240) &&
+        isOptString(data, 'idempotencyKey', 120) &&
+        isOptString(data, 'createdBy', 180) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAccountingEntry(data, ownerId, entryId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'entryCode', 'date', 'refType', 'refId',
+          'description', 'totalDebitPaise', 'totalCreditPaise', 'lines',
+          'isReversal', 'reversesEntryId', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'entryCode', 'date', 'refType', 'refId',
+          'description', 'totalDebitPaise', 'totalCreditPaise', 'lines',
+          'isReversal', 'reversesEntryId', 'status', 'createdBy', 'createdAt'
+        ]) &&
+        data.id is string && data.id == entryId && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId) &&
+        data.entryCode is string && data.entryCode.size() >= 3 && data.entryCode.size() <= 32 && data.entryCode.matches('^[A-Z0-9\\-]+$') &&
+        isIsoDate(data.date) &&
+        data.refType in ['sale', 'farmer_payment', 'buyer_payment', 'expense', 'other_income', 'opening_balance', 'reversal'] &&
+        data.refId is string && data.refId.size() <= 128 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 300 &&
+        data.totalDebitPaise is int && data.totalDebitPaise > 0 &&
+        data.totalCreditPaise is int && data.totalCreditPaise > 0 &&
+        data.totalDebitPaise == data.totalCreditPaise &&
+        data.lines is list && data.lines.size() >= 2 && data.lines.size() <= 20 &&
+        data.lines[0] is map &&
+        data.lines[0].accountCode in ['CASH', 'BANK', 'BUYER_RECEIVABLE', 'FARMER_PAYABLE', 'COMMISSION_INCOME', 'OTHER_DEDUCTIONS', 'OTHER_INCOME', 'EXPENSE', 'OPENING_EQUITY'] &&
+        data.lines[0].debitPaise is int && data.lines[0].creditPaise is int &&
+        data.isReversal is bool &&
+        data.reversesEntryId is string && data.reversesEntryId.size() <= 128 &&
+        data.status == 'posted' &&
+        isOptString(data, 'createdBy', 180) &&
+        isValidTimestamp(data.createdAt);
+    }
+
     // --- Collection Rules (strict per-user tenant isolation) ---
     match /users/{ownerId} {
       allow read, write: if false;
@@ -149,7 +704,13 @@ service cloud.firestore {
                          isValidId(ownerId) &&
                          incoming().ownerId == request.auth.uid &&
                          incoming().keys().hasAll(['ownerId', 'businessName', 'currency', 'dateFormat', 'language', 'theme', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerId', 'ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'currency', 'dateFormat', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'driveBackupFileId', 'driveFolderId', 'lastBackupAt', 'lastBackupFileName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'ownerId', 'ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode',
+                           'currency', 'dateFormat', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber',
+                           'nextFarmerNumber', 'nextBuyerNumber', 'nextCommodityNumber', 'nextCashBankNumber', 'nextArrivalNumber', 'nextSaleNumber',
+                           'nextFarmerPayNumber', 'nextBuyerPayNumber', 'nextExpenseNumber', 'nextJournalNumber', 'defaultPaymentDueDays',
+                           'autoBackupFrequency', 'backupDays', 'driveBackupFileId', 'driveFolderId', 'lastBackupAt', 'lastBackupFileName', 'createdAt', 'updatedAt'
+                         ]) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidBusinessProfile(incoming());
@@ -159,7 +720,13 @@ service cloud.firestore {
                          incoming().ownerId == existing().ownerId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode', 'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber', 'autoBackupFrequency', 'backupDays', 'driveBackupFileId', 'driveFolderId', 'lastBackupAt', 'lastBackupFileName', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'ownerEmail', 'ownerName', 'businessName', 'mobile', 'address', 'village', 'district', 'state', 'pinCode',
+                           'language', 'theme', 'pdfFooterNote', 'whatsappTemplate', 'nextWorkerNumber', 'nextTxNumber',
+                           'nextFarmerNumber', 'nextBuyerNumber', 'nextCommodityNumber', 'nextCashBankNumber', 'nextArrivalNumber', 'nextSaleNumber',
+                           'nextFarmerPayNumber', 'nextBuyerPayNumber', 'nextExpenseNumber', 'nextJournalNumber', 'defaultPaymentDueDays',
+                           'autoBackupFrequency', 'backupDays', 'driveBackupFileId', 'driveFolderId', 'lastBackupAt', 'lastBackupFileName', 'updatedAt'
+                         ]);
 
         allow delete: if false;
       }
@@ -208,7 +775,6 @@ service cloud.firestore {
                          incoming().status == 'active' &&
                          exists(/databases/$(database)/documents/users/$(ownerId)/workers/$(incoming().workerId));
 
-        // Terminal state lock: reversed transactions cannot be updated afterward
         allow update: if isOwner(ownerId) &&
                          isValidId(txId) &&
                          isValidTransaction(incoming()) &&
@@ -229,6 +795,187 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // --- APMC Collections ---
+      match /farmers/{farmerId} {
+        allow get: if isOwner(ownerId) && isValidId(farmerId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(farmerId) && isValidFarmer(incoming(), ownerId, farmerId);
+        allow update: if isOwner(ownerId) && isValidId(farmerId) && isValidFarmer(incoming(), ownerId, farmerId) &&
+                         incoming().id == existing().id && incoming().ownerId == existing().ownerId &&
+                         incoming().farmerCode == existing().farmerCode && incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'fatherName', 'village', 'mobile', 'address', 'bankName', 'bankAccountNumber', 'bankIfsc', 'notes', 'status', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['totalArrivedGrams', 'totalSoldGrams', 'totalGrossSalePaise', 'totalCommissionPaise', 'totalDeductionsPaise', 'totalPayablePaise', 'totalPaidPaise', 'outstandingPayablePaise', 'arrivalCount', 'saleCount', 'paymentCount', 'lastActivityDate', 'updatedAt'])
+                         );
+        allow delete: if false;
+      }
+
+      match /buyers/{buyerId} {
+        allow get: if isOwner(ownerId) && isValidId(buyerId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(buyerId) && isValidBuyer(incoming(), ownerId, buyerId);
+        allow update: if isOwner(ownerId) && isValidId(buyerId) && isValidBuyer(incoming(), ownerId, buyerId) &&
+                         incoming().id == existing().id && incoming().ownerId == existing().ownerId &&
+                         incoming().buyerCode == existing().buyerCode && incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'ownerName', 'mobile', 'address', 'village', 'gstin', 'notes', 'status', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['totalPurchasedGrams', 'totalPurchasePaise', 'totalReceivedPaise', 'outstandingReceivablePaise', 'purchaseCount', 'paymentCount', 'lastActivityDate', 'updatedAt'])
+                         );
+        allow delete: if false;
+      }
+
+      match /commodities/{commodityId} {
+        allow get: if isOwner(ownerId) && isValidId(commodityId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(commodityId) && isValidCommodity(incoming(), ownerId, commodityId);
+        allow update: if isOwner(ownerId) && isValidId(commodityId) && isValidCommodity(incoming(), ownerId, commodityId) &&
+                         incoming().id == existing().id && incoming().ownerId == existing().ownerId &&
+                         incoming().code == existing().code && incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'defaultUnit', 'commissionType', 'commissionRateBps', 'commissionFixedPaise', 'effectiveFrom', 'commissionHistory', 'status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /cash_bank_accounts/{accountId} {
+        allow get: if isOwner(ownerId) && isValidId(accountId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(accountId) && isValidCashBankAccount(incoming(), ownerId, accountId);
+        allow update: if isOwner(ownerId) && isValidId(accountId) && isValidCashBankAccount(incoming(), ownerId, accountId) &&
+                         incoming().id == existing().id && incoming().ownerId == existing().ownerId &&
+                         incoming().accountCode == existing().accountCode && incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'accountType', 'accountNumber', 'ifsc', 'status', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['currentBalancePaise', 'updatedAt'])
+                         );
+        allow delete: if false;
+      }
+
+      match /arrivals/{arrivalId} {
+        allow get: if isOwner(ownerId) && isValidId(arrivalId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(arrivalId) && isValidArrival(incoming(), ownerId, arrivalId) &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/farmers/$(incoming().farmerId)) &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/commodities/$(incoming().commodityId));
+        allow update: if isOwner(ownerId) && isValidId(arrivalId) && isValidArrival(incoming(), ownerId, arrivalId) &&
+                         incoming().id == existing().id && incoming().ownerId == existing().ownerId &&
+                         incoming().arrivalCode == existing().arrivalCode && incoming().farmerId == existing().farmerId &&
+                         incoming().commodityId == existing().commodityId && incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['bagCount', 'grossWeightGrams', 'deductionGrams', 'netWeightGrams', 'remainingWeightGrams', 'status', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['soldWeightGrams', 'remainingWeightGrams', 'status', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         );
+        allow delete: if false;
+      }
+
+      match /arrival_weights/{weightId} {
+        allow get: if isOwner(ownerId) && isValidId(weightId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(weightId) && isValidArrivalWeight(incoming(), ownerId, weightId);
+        allow update, delete: if false;
+      }
+
+      match /sales/{saleId} {
+        allow get: if isOwner(ownerId) && isValidId(saleId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(saleId) && isValidSale(incoming(), ownerId, saleId) &&
+                         incoming().status == 'active' &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/arrivals/$(incoming().arrivalId)) &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/farmers/$(incoming().farmerId)) &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/commodities/$(incoming().commodityId));
+        allow update: if isOwner(ownerId) && isValidId(saleId) && isValidSale(incoming(), ownerId, saleId) &&
+                         existing().status == 'active' && incoming().status == 'reversed' &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'stockRestoredOnReversal', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /sale_allocations/{allocId} {
+        allow get: if isOwner(ownerId) && isValidId(allocId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(allocId) && isValidSaleAllocation(incoming(), ownerId, allocId) &&
+                         incoming().status == 'open';
+        allow update: if isOwner(ownerId) && isValidId(allocId) && isValidSaleAllocation(incoming(), ownerId, allocId) &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['collectedPaise', 'outstandingPaise', 'status', 'updatedAt']) ||
+                           (incoming().status == 'reversed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'outstandingPaise', 'updatedAt']))
+                         );
+        allow delete: if false;
+      }
+
+      match /farmer_settlements/{settlementId} {
+        allow get: if isOwner(ownerId) && isValidId(settlementId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(settlementId) && isValidFarmerSettlement(incoming(), ownerId, settlementId) &&
+                         incoming().status == 'active';
+        allow update: if isOwner(ownerId) && isValidId(settlementId) && isValidFarmerSettlement(incoming(), ownerId, settlementId) &&
+                         existing().status == 'active' && incoming().status == 'reversed' &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /farmer_payments/{paymentId} {
+        allow get: if isOwner(ownerId) && isValidId(paymentId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(paymentId) && isValidFarmerPayment(incoming(), ownerId, paymentId) &&
+                         incoming().status == 'active' &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/farmers/$(incoming().farmerId)) &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/cash_bank_accounts/$(incoming().accountId));
+        allow update: if isOwner(ownerId) && isValidId(paymentId) && isValidFarmerPayment(incoming(), ownerId, paymentId) &&
+                         existing().status == 'active' && incoming().status == 'reversed' &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /buyer_payments/{paymentId} {
+        allow get: if isOwner(ownerId) && isValidId(paymentId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(paymentId) && isValidBuyerPayment(incoming(), ownerId, paymentId) &&
+                         incoming().status == 'active' &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/buyers/$(incoming().buyerId)) &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/cash_bank_accounts/$(incoming().accountId));
+        allow update: if isOwner(ownerId) && isValidId(paymentId) && isValidBuyerPayment(incoming(), ownerId, paymentId) &&
+                         existing().status == 'active' && incoming().status == 'reversed' &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /commission_records/{recordId} {
+        allow get: if isOwner(ownerId) && isValidId(recordId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(recordId) && isValidCommissionRecord(incoming(), ownerId, recordId) &&
+                         incoming().status == 'active';
+        allow update: if isOwner(ownerId) && isValidId(recordId) && isValidCommissionRecord(incoming(), ownerId, recordId) &&
+                         existing().status == 'active' && incoming().status == 'reversed' &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(ownerId) && isValidId(expenseId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(expenseId) && isValidExpense(incoming(), ownerId, expenseId) &&
+                         incoming().status == 'active' &&
+                         exists(/databases/$(database)/documents/users/$(ownerId)/cash_bank_accounts/$(incoming().accountId));
+        allow update: if isOwner(ownerId) && isValidId(expenseId) && isValidExpense(incoming(), ownerId, expenseId) &&
+                         existing().status == 'active' && incoming().status == 'reversed' &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversalReason', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /accounting_entries/{entryId} {
+        allow get: if isOwner(ownerId) && isValidId(entryId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(entryId) && isValidAccountingEntry(incoming(), ownerId, entryId);
+        allow update, delete: if false;
+      }
+
+      // --- Append-only Audit & Backup Logs ---
       match /auditLogs/{logId} {
         allow get: if isOwner(ownerId) && isValidId(logId);
         allow list: if isOwner(ownerId);
@@ -260,6 +1007,46 @@ service cloud.firestore {
                          isValidBackupRecord(incoming());
 
         allow update, delete: if false;
+      }
+
+      // --- Persistent AI Conversations & Messages ---
+      match /aiConversations/{conversationId} {
+        allow get: if isOwner(ownerId) && isValidId(conversationId);
+        allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(ownerId) && isValidId(conversationId) &&
+                         isValidAiConversation(incoming(), ownerId, conversationId);
+        allow update: if isOwner(ownerId) && isValidId(conversationId) &&
+                         isValidAiConversation(incoming(), ownerId, conversationId) &&
+                         incoming().id == existing().id &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'lastMessagePreview', 'messageCount', 'lastActiveAtMs',
+                           'lastWorkerId', 'selectedWorkerJson', 'pendingIntentJson',
+                           'pendingSlotDraftJson', 'pendingWorkflowJson', 'contextPartiesJson',
+                           'status', 'updatedAt'
+                         ]);
+        allow delete: if false;
+
+        match /messages/{messageId} {
+          allow get: if isOwner(ownerId) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(ownerId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isOwner(ownerId) && isValidId(conversationId) && isValidId(messageId) &&
+                           isValidAiMessage(incoming(), ownerId, conversationId, messageId);
+          allow update: if isOwner(ownerId) && isValidId(conversationId) && isValidId(messageId) &&
+                           isValidAiMessage(incoming(), ownerId, conversationId, messageId) &&
+                           incoming().id == existing().id &&
+                           incoming().ownerId == existing().ownerId &&
+                           incoming().conversationId == existing().conversationId &&
+                           incoming().role == existing().role &&
+                           incoming().content == existing().content &&
+                           incoming().createdAtMs == existing().createdAtMs &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'metaJson', 'syncStatus', 'msgStatus', 'updatedAt'
+                           ]);
+          allow delete: if false;
+        }
       }
     }
   }

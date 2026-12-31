@@ -12,6 +12,7 @@ import com.example.data.drive.KeystoreSecretStore
 import com.example.data.export.ExportService
 import com.example.data.firebase.BackendWriteResult
 import com.example.data.firebase.TrustedLedgerBackend
+import com.example.data.firebase.friendlyFirestoreMessage
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppTheme
 import com.example.data.model.AuditLog
@@ -237,11 +238,19 @@ class LedgerViewModel(
         emit(DataUiState.Error(message))
     }
 
+    companion object {
+        const val DEFAULT_TOAST_DURATION_MS = 4200L
+        const val ERROR_TOAST_DURATION_MS = 10_000L
+
+        fun toastDurationMs(type: ToastType): Long =
+            if (type == ToastType.ERROR) ERROR_TOAST_DURATION_MS else DEFAULT_TOAST_DURATION_MS
+    }
+
     fun notify(type: ToastType, message: String) {
         val id = MoneyUtil.generateSafeId("toast")
         _toasts.value = _toasts.value + ToastItem(id, type, message)
         viewModelScope.launch {
-            kotlinx.coroutines.delay(4200L)
+            kotlinx.coroutines.delay(toastDurationMs(type))
             dismissToast(id)
         }
     }
@@ -269,7 +278,7 @@ class LedgerViewModel(
                 scheduleAutoBackupOnChange()
                 onDone(true)
             }.onFailure { err ->
-                notify(ToastType.ERROR, err.localizedMessage ?: "Failed to save worker.")
+                notify(ToastType.ERROR, friendlyFirestoreMessage(err, "Failed to save worker."))
                 onDone(false)
             }
         }
@@ -283,7 +292,7 @@ class LedgerViewModel(
                     notify(ToastType.SUCCESS, "${worker.fullName} marked $next")
                     scheduleAutoBackupOnChange()
                 }
-                .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Failed to update status.") }
+                .onFailure { notify(ToastType.ERROR, friendlyFirestoreMessage(it, "Failed to update status.")) }
         }
     }
 
@@ -295,7 +304,7 @@ class LedgerViewModel(
                     scheduleAutoBackupOnChange()
                     onDeleted()
                 }
-                .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Cannot delete worker.") }
+                .onFailure { notify(ToastType.ERROR, friendlyFirestoreMessage(it, "Cannot delete worker.")) }
         }
     }
 
@@ -338,7 +347,7 @@ class LedgerViewModel(
                 if (!outcome.pendingOffline) scheduleAutoBackupOnChange()
                 onDone(true)
             }.onFailure { err ->
-                notify(ToastType.ERROR, err.localizedMessage ?: "Failed to save transaction.")
+                notify(ToastType.ERROR, friendlyFirestoreMessage(err, "Failed to save transaction."))
                 onDone(false)
             }
         }
@@ -504,7 +513,7 @@ class LedgerViewModel(
                 .onSuccess { outcome ->
                     notify(if (outcome.pendingOffline) ToastType.INFO else ToastType.SUCCESS, outcome.message)
                 }
-                .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Failed to reverse entry.") }
+                .onFailure { notify(ToastType.ERROR, friendlyFirestoreMessage(it, "Failed to reverse entry.")) }
         }
     }
 
@@ -583,7 +592,7 @@ class LedgerViewModel(
                         scheduleAutoBackupOnChange()
                     }
                 }
-                .onFailure { if (!quiet) notify(ToastType.ERROR, it.localizedMessage ?: "Failed to save settings.") }
+                .onFailure { if (!quiet) notify(ToastType.ERROR, friendlyFirestoreMessage(it, "Failed to save settings.")) }
         }
     }
 
@@ -607,7 +616,7 @@ class LedgerViewModel(
                     }
                     notify(ToastType.SUCCESS, msg)
                 }
-                .onFailure { notify(ToastType.ERROR, it.localizedMessage ?: "Integrity check failed.") }
+                .onFailure { notify(ToastType.ERROR, friendlyFirestoreMessage(it, "Integrity check failed.")) }
         }
     }
 
@@ -636,14 +645,27 @@ class LedgerViewModel(
         }
     }
 
-    fun restoreFromJson(rawJson: String, passphrase: String?, onDone: (String) -> Unit) {
+    fun restoreFromJson(
+        rawJson: String,
+        passphrase: String?,
+        apmcSnapshot: com.example.data.export.ApmcBackupSnapshot = com.example.data.export.ApmcBackupSnapshot(),
+        existingApmcIds: Map<String, Set<String>> = emptyMap(),
+        onRestoreApmc: (suspend (org.json.JSONObject) -> Result<com.example.data.export.ApmcRestoreResult>)? = null,
+        onDone: (String) -> Unit
+    ) {
         viewModelScope.launch {
-            val res = restoreFromJsonAsync(rawJson, passphrase)
+            val res = restoreFromJsonAsync(rawJson, passphrase, apmcSnapshot, existingApmcIds, onRestoreApmc)
             res.onSuccess { onDone(it) }.onFailure { onDone(it.localizedMessage ?: "Restore failed.") }
         }
     }
 
-    suspend fun restoreFromJsonAsync(rawJson: String, passphrase: String?): Result<String> {
+    suspend fun restoreFromJsonAsync(
+        rawJson: String,
+        passphrase: String?,
+        apmcSnapshot: com.example.data.export.ApmcBackupSnapshot = com.example.data.export.ApmcBackupSnapshot(),
+        existingApmcIds: Map<String, Set<String>> = emptyMap(),
+        onRestoreApmc: (suspend (org.json.JSONObject) -> Result<com.example.data.export.ApmcRestoreResult>)? = null
+    ): Result<String> {
         val decoded = ExportService.decodeAndVerifyBackup(
             rawJson = rawJson,
             expectedOwnerId = uid,
@@ -655,34 +677,43 @@ class LedgerViewModel(
                 Result.failure(IllegalStateException(decoded.reason))
             }
             is ExportService.BackupDecodeResult.Success -> {
-                // Save a local pre-restore safety snapshot before touching any records
+                val preview = com.example.data.export.ApmcBackupCodec.computeRestorePreview(
+                    decoded = decoded,
+                    existingWorkerIds = currentWorkers.map { it.id }.toSet(),
+                    existingTxIds = currentTransactions.map { it.id }.toSet(),
+                    existingApmcIds = existingApmcIds
+                )
+                if (!preview.canProceed) {
+                    val err = "Restore blocked by validation: ${preview.validationErrors.first()}"
+                    notify(ToastType.ERROR, err)
+                    return Result.failure(IllegalStateException(err))
+                }
+                // Save a full v3 local pre-restore safety snapshot before touching any records
                 runCatching {
-                    val (snapJson, _) = ExportService.buildBackupJsonV2(
+                    val (snapJson, _) = ExportService.buildBackupJsonV3(
                         ownerId = uid,
                         profile = currentProfile,
                         workers = currentWorkers,
                         transactions = currentTransactions,
-                        auditLogs = auditLogs.value
+                        auditLogs = auditLogs.value,
+                        apmc = apmcSnapshot
                     )
                     ExportService.saveSafetySnapshot(appCtx, snapJson)
                 }
-                if (decoded.warnings.isNotEmpty()) {
-                    notify(ToastType.INFO, decoded.warnings.first())
+                if (preview.warnings.isNotEmpty()) {
+                    notify(ToastType.INFO, preview.warnings.first())
                 }
-                when (val atomic = trustedBackend.restoreBackupAtomic(decoded.payload)) {
-                    is BackendWriteResult.Synced -> {
-                        val msg = "Atomic restore complete (v${decoded.schemaVersion}): ${atomic.txCode}"
-                        notify(ToastType.SUCCESS, msg)
-                        scheduleAutoBackupOnChange()
-                        Result.success(msg)
-                    }
+
+                // Step 1: Restore Worker Ledger records (via trusted backend if deployed, else client merge)
+                val workerResultMsg: String = when (val atomic = trustedBackend.restoreBackupAtomic(decoded.payload)) {
+                    is BackendWriteResult.Synced -> atomic.txCode
                     is BackendWriteResult.Conflict -> {
                         notify(ToastType.ERROR, atomic.message)
-                        Result.failure(IllegalStateException(atomic.message))
+                        return Result.failure(IllegalStateException(atomic.message))
                     }
                     is BackendWriteResult.Failed -> {
                         notify(ToastType.ERROR, atomic.message)
-                        Result.failure(IllegalStateException(atomic.message))
+                        return Result.failure(IllegalStateException(atomic.message))
                     }
                     BackendWriteResult.NotDeployed -> {
                         val res = repository.restoreFromJsonPayload(
@@ -691,17 +722,33 @@ class LedgerViewModel(
                             existingWorkerIds = currentWorkers.map { it.id }.toSet(),
                             existingTxIds = currentTransactions.map { it.id }.toSet()
                         )
-                        res.map { (wCount, tCount) ->
-                            val msg = "Restored $wCount new worker(s) and $tCount new transaction(s) (v${decoded.schemaVersion}). Pre-restore snapshot saved."
-                            notify(ToastType.SUCCESS, msg)
-                            scheduleAutoBackupOnChange()
-                            msg
-                        }.onFailure { err ->
+                        val (wCount, tCount) = res.getOrElse { err ->
                             val msg = "${err.localizedMessage ?: "Restore failed."} Pre-restore safety snapshot preserved."
                             notify(ToastType.ERROR, msg)
+                            return Result.failure(IllegalStateException(msg))
                         }
+                        "$wCount worker(s), $tCount tx"
                     }
                 }
+
+                // Step 2: Restore all 14 APMC collections if present in backup (safe, skip duplicates)
+                val apmcObj = decoded.payload.optJSONObject("apmc")
+                val apmcMsg = if (apmcObj != null && onRestoreApmc != null) {
+                    val apmcRes = onRestoreApmc(apmcObj)
+                    apmcRes.fold(
+                        onSuccess = { r -> ", ${r.totalImported} APMC record(s) (${r.totalSkipped} skipped)" },
+                        onFailure = { err ->
+                            val msg = "Worker ledger restored ($workerResultMsg), but APMC restore failed: ${err.localizedMessage}. Pre-restore snapshot preserved."
+                            notify(ToastType.ERROR, msg)
+                            return Result.failure(IllegalStateException(msg))
+                        }
+                    )
+                } else ""
+
+                val finalMsg = "Restored v${decoded.schemaVersion} backup: $workerResultMsg$apmcMsg. Pre-restore snapshot saved."
+                notify(ToastType.SUCCESS, finalMsg)
+                scheduleAutoBackupOnChange()
+                Result.success(finalMsg)
             }
         }
     }

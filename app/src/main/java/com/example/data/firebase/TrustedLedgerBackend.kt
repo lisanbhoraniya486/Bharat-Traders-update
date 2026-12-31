@@ -191,10 +191,139 @@ class TrustedLedgerBackend(
         val out = mutableListOf<Map<String, Any?>>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val map = mutableMapOf<String, Any?>()
-            obj.keys().forEach { k -> map[k] = obj.opt(k) }
-            out.add(map)
+            out.add(jsonObjectToMap(obj))
         }
         return out
+    }
+
+    private fun jsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+        val map = mutableMapOf<String, Any?>()
+        obj.keys().forEach { k ->
+            val v = obj.opt(k)
+            map[k] = when (v) {
+                is JSONObject -> jsonObjectToMap(v)
+                is JSONArray -> (0 until v.length()).map { idx ->
+                    val el = v.opt(idx)
+                    when (el) {
+                        is JSONObject -> jsonObjectToMap(el)
+                        JSONObject.NULL -> null
+                        else -> el
+                    }
+                }
+                JSONObject.NULL -> null
+                else -> v
+            }
+        }
+        return map
+    }
+
+    // --- APMC Trusted Backend Callables ---
+
+    suspend fun recordApmcSale(payload: JSONObject, idempotencyKey: String): BackendWriteResult = try {
+        val data = jsonObjectToMap(payload).toMutableMap().apply { put("idempotencyKey", idempotencyKey) }
+        val res = functions.getHttpsCallable("recordApmcSale").call(data).await()
+        val map = res.data as? Map<*, *>
+        BackendWriteResult.Synced(
+            txCode = map?.get("saleCode")?.toString().orEmpty(),
+            txId = map?.get("saleId")?.toString().orEmpty()
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        mapException(e)
+    }
+
+    suspend fun reverseApmcSale(
+        saleId: String,
+        reason: String,
+        restoreStock: Boolean,
+        expectedUpdatedAtMs: Long,
+        idempotencyKey: String
+    ): BackendWriteResult = try {
+        val data = hashMapOf(
+            "saleId" to saleId,
+            "reason" to reason.trim(),
+            "restoreStock" to restoreStock,
+            "expectedUpdatedAtMs" to expectedUpdatedAtMs,
+            "idempotencyKey" to idempotencyKey
+        )
+        val res = functions.getHttpsCallable("reverseApmcSale").call(data).await()
+        val map = res.data as? Map<*, *>
+        BackendWriteResult.Synced(txCode = map?.get("saleCode")?.toString().orEmpty(), txId = saleId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        mapException(e)
+    }
+
+    suspend fun recordApmcFarmerPayment(payload: JSONObject, idempotencyKey: String): BackendWriteResult = try {
+        val data = jsonObjectToMap(payload).toMutableMap().apply { put("idempotencyKey", idempotencyKey) }
+        val res = functions.getHttpsCallable("recordApmcFarmerPayment").call(data).await()
+        val map = res.data as? Map<*, *>
+        BackendWriteResult.Synced(
+            txCode = map?.get("paymentCode")?.toString().orEmpty(),
+            txId = map?.get("paymentId")?.toString().orEmpty()
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        mapException(e)
+    }
+
+    suspend fun recordApmcBuyerPayment(payload: JSONObject, idempotencyKey: String): BackendWriteResult = try {
+        val data = jsonObjectToMap(payload).toMutableMap().apply { put("idempotencyKey", idempotencyKey) }
+        val res = functions.getHttpsCallable("recordApmcBuyerPayment").call(data).await()
+        val map = res.data as? Map<*, *>
+        BackendWriteResult.Synced(
+            txCode = map?.get("paymentCode")?.toString().orEmpty(),
+            txId = map?.get("paymentId")?.toString().orEmpty()
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        mapException(e)
+    }
+
+    suspend fun recordApmcExpense(payload: JSONObject, idempotencyKey: String): BackendWriteResult = try {
+        val data = jsonObjectToMap(payload).toMutableMap().apply { put("idempotencyKey", idempotencyKey) }
+        val res = functions.getHttpsCallable("recordApmcExpense").call(data).await()
+        val map = res.data as? Map<*, *>
+        BackendWriteResult.Synced(
+            txCode = map?.get("expenseCode")?.toString().orEmpty(),
+            txId = map?.get("expenseId")?.toString().orEmpty()
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        mapException(e)
+    }
+
+    suspend fun upsertApmcMaster(collection: String, payload: JSONObject): BackendWriteResult = try {
+        val data = hashMapOf(
+            "collection" to collection,
+            "record" to jsonObjectToMap(payload)
+        )
+        val res = functions.getHttpsCallable("upsertApmcMaster").call(data).await()
+        val map = res.data as? Map<*, *>
+        BackendWriteResult.Synced(
+            txCode = map?.get("code")?.toString().orEmpty(),
+            txId = map?.get("id")?.toString().orEmpty()
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        mapException(e)
+    }
+
+    suspend fun restoreFullBackupAtomic(payloadJson: JSONObject): BackendWriteResult = try {
+        val res = functions.getHttpsCallable("restoreFullBackupAtomic").call(jsonObjectToMap(payloadJson)).await()
+        val map = res.data as? Map<*, *>
+        BackendWriteResult.Synced(
+            txCode = "Imported ${map?.get("importedWorkers") ?: 0}w/${map?.get("importedTransactions") ?: 0}tx/${map?.get("importedApmc") ?: 0} apmc"
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        mapException(e)
     }
 }

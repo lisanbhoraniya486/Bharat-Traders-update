@@ -38,7 +38,8 @@ data class AiToolExecutionState(
     val statementTargets: MutableList<AiStatementTarget> = mutableListOf(),
     val workerChoices: LinkedHashMap<String, AiWorkerChoice> = linkedMapOf(),
     var choicePrompt: String? = null,
-    var periodLabel: String = "All time"
+    var periodLabel: String = "All time",
+    var missingWorkflowProposal: com.example.data.model.PendingWorkflow? = null
 )
 
 /**
@@ -416,11 +417,35 @@ object AiToolExecutor {
         val rawItems = args["items"] as? JsonArray ?: return jsonError("Missing items array.")
         val prepared = mutableListOf<String>()
         val rejected = mutableListOf<String>()
-        for (elem in rawItems) {
+        val missingDeps = mutableListOf<com.example.data.model.PendingWorkflowDependency>()
+        val seenMissingWorkers = mutableSetOf<String>()
+
+        for ((idx, elem) in rawItems.withIndex()) {
             val obj = runCatching { elem.jsonObject }.getOrNull() ?: continue
-            val w = state.workerById[obj.str("workerId")]
+            val rawWorkerRef = obj.str("workerId").trim()
+            val w = state.workerById[rawWorkerRef]
+                ?: findMatchingWorkers(rawWorkerRef, state.workers).singleOrNull()
             val amtPaise = MoneyUtil.parseRupeesToPaise(obj.str("amountRupees"))
-            if (w == null) { rejected.add("Unknown workerId ${obj.str("workerId")}"); continue }
+            if (w == null) {
+                if (rawWorkerRef.isNotBlank() && rawWorkerRef.lowercase() !in seenMissingWorkers) {
+                    seenMissingWorkers.add(rawWorkerRef.lowercase())
+                    missingDeps.add(
+                        com.example.data.model.PendingWorkflowDependency(
+                            kind = com.example.data.model.WorkflowDependencyKind.WORKER,
+                            requestedName = rawWorkerRef,
+                            whyNeeded = "Required Worker account for ledger entry (strictly separate from Farmers/Buyers)",
+                            requiredFields = com.example.data.model.WorkflowDependencyKind.requiredFieldsFor(
+                                com.example.data.model.WorkflowDependencyKind.WORKER
+                            ),
+                            collectedData = mapOf("full_name" to rawWorkerRef),
+                            missingFields = listOf("village"),
+                            argSlot = "items[$idx].workerId"
+                        )
+                    )
+                }
+                rejected.add("Unknown worker '$rawWorkerRef'")
+                continue
+            }
             if (amtPaise == null || amtPaise <= 0L) { rejected.add("Invalid amount ${obj.str("amountRupees")}"); continue }
             val type = TransactionType.fromValue(obj.str("type"))
             val date = obj.str("date").ifBlank { MoneyUtil.todayISO() }
@@ -450,6 +475,29 @@ object AiToolExecutor {
                 )
             )
             prepared.add("${w.fullName}: ${type.value} ${MoneyUtil.formatINR(amtPaise)} ($date)")
+        }
+        if (missingDeps.isNotEmpty() && prepared.isEmpty()) {
+            val origObj = org.json.JSONObject().apply {
+                put("items", org.json.JSONArray(rawItems.toString()))
+            }
+            val wf = com.example.data.model.PendingWorkflow(
+                workflowId = MoneyUtil.generateSafeId("wf"),
+                originalMessage = "Add worker ledger transaction",
+                originalToolName = "add_transaction",
+                originalArgsJson = origObj.toString(),
+                missingDependencies = missingDeps,
+                activeDependencyIndex = 0,
+                status = "awaiting_permission"
+            )
+            state.missingWorkflowProposal = wf
+            return JsonObject(
+                mapOf(
+                    "status" to JsonPrimitive("MISSING_DEPENDENCY"),
+                    "saved" to JsonPrimitive(false),
+                    "missing" to JsonArray(missingDeps.map { JsonPrimitive("worker: ${it.requestedName} (${it.whyNeeded})") }),
+                    "instruction" to JsonPrimitive("Tell the owner this Worker does not exist yet (do NOT confuse with Farmers or Buyers). Ask if they want to create the Worker first; once confirmed, the original transaction will resume as a separate confirmation card.")
+                )
+            )
         }
         return JsonObject(
             mapOf(

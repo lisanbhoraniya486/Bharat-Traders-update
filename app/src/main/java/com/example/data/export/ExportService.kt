@@ -391,8 +391,8 @@ object ExportService {
         }
     }
 
-    // --- Backup Security Envelope v2 (schemaVersion, ownerId, salt, nonce, 210k PBKDF2, dual SHA-256) ---
-    const val CURRENT_BACKUP_SCHEMA_VERSION = 2
+    // --- Backup Security Envelope v3 (schemaVersion 3: Workers + Profile + AuditLogs + all 14 APMC collections) ---
+    const val CURRENT_BACKUP_SCHEMA_VERSION = 3
     private const val KDF_ITERATIONS_V2 = 210_000
 
     sealed interface BackupDecodeResult {
@@ -413,12 +413,13 @@ object ExportService {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    fun buildBackupJsonV2(
+    fun buildBackupJsonV3(
         ownerId: String,
         profile: BusinessProfile,
         workers: List<Worker>,
         transactions: List<LedgerTransaction>,
-        auditLogs: List<AuditLog>
+        auditLogs: List<AuditLog>,
+        apmc: ApmcBackupSnapshot = ApmcBackupSnapshot()
     ): Pair<String, String> {
         val bodyObj = JSONObject().apply {
             put("app", "Bharat Traders Hisab")
@@ -437,11 +438,14 @@ object ExportService {
                 put("pinCode", profile.pinCode)
                 put("language", profile.language)
                 put("theme", profile.theme)
+                put("whatsappTemplate", profile.whatsappTemplate)
+                put("pdfFooterNote", profile.pdfFooterNote)
             })
             put("workers", JSONArray().apply {
                 workers.forEach { w ->
                     put(JSONObject().apply {
                         put("id", w.id)
+                        put("ownerId", ownerId)
                         put("workerCode", w.workerCode)
                         put("fullName", w.fullName)
                         put("mobile", w.mobile)
@@ -469,6 +473,7 @@ object ExportService {
                 transactions.forEach { t ->
                     put(JSONObject().apply {
                         put("id", t.id)
+                        put("ownerId", ownerId)
                         put("txCode", t.txCode)
                         put("workerId", t.workerId)
                         put("workerName", t.workerName)
@@ -490,11 +495,34 @@ object ExportService {
                 }
             })
             put("auditLogCount", auditLogs.size)
+            put("auditLogs", JSONArray().apply {
+                auditLogs.take(500).forEach { log ->
+                    put(JSONObject().apply {
+                        put("id", log.id)
+                        put("action", log.action)
+                        put("entityType", log.entityType)
+                        put("entityId", log.entityId)
+                        put("summary", log.summary)
+                        put("actorEmail", log.actorEmail)
+                        put("createdAtMs", log.createdAt?.toDate()?.time ?: 0L)
+                    })
+                }
+            })
+            put("apmc", ApmcBackupCodec.encodeSnapshot(apmc))
         }
         val checksum = sha256Hex(bodyObj.toString())
         bodyObj.put("checksum", checksum)
         return bodyObj.toString(2) to checksum
     }
+
+    /** Backwards-compatible v2 wrapper kept for existing callers and tests. */
+    fun buildBackupJsonV2(
+        ownerId: String,
+        profile: BusinessProfile,
+        workers: List<Worker>,
+        transactions: List<LedgerTransaction>,
+        auditLogs: List<AuditLog>
+    ): Pair<String, String> = buildBackupJsonV3(ownerId, profile, workers, transactions, auditLogs, ApmcBackupSnapshot())
 
     /** Backwards-compatible wrapper used by existing callers. */
     fun buildBackupJson(
@@ -502,14 +530,15 @@ object ExportService {
         workers: List<Worker>,
         transactions: List<LedgerTransaction>,
         auditLogs: List<AuditLog>
-    ): Pair<String, String> = buildBackupJsonV2(profile.ownerId, profile, workers, transactions, auditLogs)
+    ): Pair<String, String> = buildBackupJsonV3(profile.ownerId, profile, workers, transactions, auditLogs)
 
-    fun encryptAesGcmV2(
+    fun encryptAesGcmV3(
         plainText: String,
         ownerId: String,
         workerCount: Int,
         txCount: Int,
         auditCount: Int,
+        apmcCounts: Map<String, Int>,
         passphrase: String
     ): String {
         val random = SecureRandom()
@@ -547,13 +576,26 @@ object ExportService {
                 put("workers", workerCount)
                 put("transactions", txCount)
                 put("auditLogs", auditCount)
+                put("apmcTotal", apmcCounts.values.sum())
+                put("apmc", JSONObject().apply {
+                    apmcCounts.forEach { (k, v) -> put(k, v) }
+                })
             })
             put("ciphertext", ctB64)
         }.toString(2)
     }
 
+    fun encryptAesGcmV2(
+        plainText: String,
+        ownerId: String,
+        workerCount: Int,
+        txCount: Int,
+        auditCount: Int,
+        passphrase: String
+    ): String = encryptAesGcmV3(plainText, ownerId, workerCount, txCount, auditCount, emptyMap(), passphrase)
+
     fun encryptAesGcm(plainText: String, passphrase: String): String =
-        encryptAesGcmV2(plainText, ownerId = "", workerCount = 0, txCount = 0, auditCount = 0, passphrase = passphrase)
+        encryptAesGcmV3(plainText, ownerId = "", workerCount = 0, txCount = 0, auditCount = 0, apmcCounts = emptyMap(), passphrase = passphrase)
 
     fun decryptAesGcm(wrapperJson: String, passphrase: String): String {
         val obj = JSONObject(wrapperJson)
@@ -573,8 +615,8 @@ object ExportService {
     }
 
     /**
-     * Strictly verifies backup envelope compatibility, ownerId, dual SHA-256 checksums,
-     * and decrypts v2 (or legacy web v1) backups safely without swallowing failures.
+     * Strictly verifies backup envelope compatibility (v1, v2, v3), ownerId, dual SHA-256 checksums,
+     * and decrypts AES-256-GCM backups safely without swallowing failures.
      */
     fun decodeAndVerifyBackup(
         rawJson: String,
@@ -626,8 +668,20 @@ object ExportService {
             if (payloadOwner.isNotBlank() && expectedOwnerId.isNotBlank() && payloadOwner != expectedOwnerId) {
                 return BackupDecodeResult.Failure("Backup ownerId does not match the signed-in Google account.")
             }
-            if (!payload.has("workers") && !payload.has("transactions")) {
-                return BackupDecodeResult.Failure("Backup file is missing workers and transactions arrays.")
+            if (!payload.has("workers") && !payload.has("transactions") && !payload.has("apmc")) {
+                return BackupDecodeResult.Failure("Backup file is missing workers, transactions, and APMC data.")
+            }
+            val apmcObj = payload.optJSONObject("apmc")
+            if (payloadSchema >= 3 && apmcObj == null) {
+                warnings.add("Schema v3 backup is missing the apmc section.")
+            }
+            if (apmcObj != null) {
+                val unknownOrBad = ApmcBackupCodec.ALL_COLLECTIONS.filter { k ->
+                    apmcObj.has(k) && apmcObj.optJSONArray(k) == null
+                }
+                if (unknownOrBad.isNotEmpty()) {
+                    return BackupDecodeResult.Failure("Corrupted APMC section(s): ${unknownOrBad.joinToString(", ")}.")
+                }
             }
             val savedChecksum = payload.optString("checksum")
             if (savedChecksum.isNotBlank()) {

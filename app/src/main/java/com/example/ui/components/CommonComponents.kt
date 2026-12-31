@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -435,6 +436,7 @@ fun ToastStack(
         items.takeLast(3).forEach { item ->
             val (bg, fg, icon) = when (item.type) {
                 ToastType.SUCCESS -> Triple(Forest800, Gold300, Icons.Rounded.CheckCircle)
+                ToastType.WARNING -> Triple(palette.goldSoft, palette.goldText, Icons.Rounded.Warning)
                 ToastType.ERROR -> Triple(palette.dangerBg, palette.danger, Icons.Rounded.ErrorOutline)
                 ToastType.INFO -> Triple(palette.surface, palette.ink, Icons.Rounded.Info)
             }
@@ -446,7 +448,14 @@ fun ToastStack(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = bg,
-                    border = BorderStroke(1.dp, if (item.type == ToastType.ERROR) palette.danger.copy(alpha = 0.35f) else Gold400.copy(alpha = 0.4f)),
+                    border = BorderStroke(
+                        1.dp,
+                        when (item.type) {
+                            ToastType.ERROR -> palette.danger.copy(alpha = 0.45f)
+                            ToastType.WARNING -> Gold400
+                            else -> Gold400.copy(alpha = 0.4f)
+                        }
+                    ),
                     shadowElevation = 6.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {

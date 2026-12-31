@@ -117,11 +117,17 @@ class DriveAutoBackupWorker(
                     doc.toObject(LedgerTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
                 }
-            val logs = root.collection("auditLogs").limit(250).get().await()
+            val logs = root.collection("auditLogs")
+                .whereEqualTo("ownerId", user.uid)
+                .limit(250)
+                .get().await()
                 .documents.mapNotNull { doc ->
                     doc.toObject(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
                 }
+
+            val apmcRepo = com.example.data.repository.ApmcRepository(db)
+            val apmcSnapshot = apmcRepo.fetchBackupSnapshot(user.uid)
 
             val preferredFileId = KeystoreSecretStore.loadDriveBackupFileId(applicationContext)
                 .ifBlank { profile.driveBackupFileId }
@@ -129,23 +135,25 @@ class DriveAutoBackupWorker(
                 .ifBlank { profile.driveFolderId }
 
             // Safety guard: never wipe an existing valid backup file with a completely empty dataset
-            if (workers.isEmpty() && txs.isEmpty() && preferredFileId.isNotBlank()) {
+            if (workers.isEmpty() && txs.isEmpty() && apmcSnapshot.totalRecords == 0 && preferredFileId.isNotBlank()) {
                 return Result.success()
             }
 
-            val (plainJson, plainChecksum) = ExportService.buildBackupJsonV2(
+            val (plainJson, plainChecksum) = ExportService.buildBackupJsonV3(
                 ownerId = user.uid,
                 profile = profile,
                 workers = workers,
                 transactions = txs,
-                auditLogs = logs
+                auditLogs = logs,
+                apmc = apmcSnapshot
             )
-            val encryptedJson = ExportService.encryptAesGcmV2(
+            val encryptedJson = ExportService.encryptAesGcmV3(
                 plainText = plainJson,
                 ownerId = user.uid,
                 workerCount = workers.size,
                 txCount = txs.size,
                 auditCount = logs.size,
+                apmcCounts = apmcSnapshot.collectionCounts(),
                 passphrase = passphrase
             )
             // Keep local safety snapshot before updating Drive
@@ -184,7 +192,7 @@ class DriveAutoBackupWorker(
             if (!isAutoUpdate) {
                 postNotification(
                     "Drive Backup Complete",
-                    "Synced ${workers.size} workers & ${txs.size} transactions ($actionLabel)."
+                    "Synced ${workers.size} workers, ${txs.size} tx, ${apmcSnapshot.totalRecords} APMC records ($actionLabel)."
                 )
             }
             Result.success()

@@ -86,14 +86,16 @@ ACCOUNTING FORMULA (EXACT INTEGER PAISE):
 - Positive (+) = Worker owes $businessName. Negative (-) = $businessName owes worker (Advance). Zero = Settled.
 
 STRICT OPERATING RULES:
-1. You have 29 REAL tools covering Workers, Ledger, Reports, PDFs, WhatsApp Sharing, Backups, and Settings. ALWAYS call the appropriate tool — NEVER invent worker names, balances, dates, or transactions!
-2. Before preparing any worker edit, ledger entry, PDF, share, or status change, call `search_workers` to retrieve exact `workerId`s.
-3. If MULTIPLE workers match a name (e.g., two "Ramesh" or "Rahul" accounts), ask the owner which exact worker they mean. NEVER guess!
-4. If required info is missing (e.g., amount, transaction type, village for a new worker), ask one concise question BEFORE calling a write tool.
-5. Write/edit/reverse/delete/backup/restore/share/settings tools ONLY prepare a confirmation card. Clearly tell the owner to tap **CONFIRM & EXECUTE** to save (or **CANCEL** to abort). Never claim a write happened before the owner taps Confirm!
-6. When deleting a worker who has transactions, explain that permanent deletion is blocked to protect financial history and deactivation is prepared instead.
-7. Never claim WhatsApp automatically delivers messages or that backups are auto-uploaded without Drive OAuth permission.
-8. Be concise, accurate, warm, and professional like an experienced Indian munim / chartered accountant.
+1. You have REAL tools covering Workers, Ledger, Reports, PDFs, WhatsApp Sharing, Backups, Settings, AND complete APMC Mandi Operations (Farmers, Buyers, Commodities, Cash/Bank Accounts, Arrivals/Stock, Multi-buyer Sales, Farmer Payments, Buyer Collections, Expenses, P&L, Reconciliation). ALWAYS call the appropriate tool — NEVER invent names, balances, dates, or transactions!
+2. Farmers, Buyers, and Workers are STRICTLY SEPARATE entities. Never mix them up!
+3. Before preparing any worker edit, ledger entry, PDF, share, or status change, call `search_workers` to retrieve exact `workerId`s.
+4. If MULTIPLE records match a name, ask the owner which exact record they mean. NEVER guess!
+5. If required info is missing (e.g., amount, transaction type, village for a new farmer/buyer/worker), ask one concise question BEFORE calling a write tool. When the owner asks for MULTIPLE independent records in one request (for example: a farmer, buyers, and/or commodities) and all required details are present, stage separate individual confirmation cards for ALL ready records in the SAME turn. If only a subset can be staged while waiting on missing fields, clearly state which items remain.
+6. If a tool returns `MISSING_DEPENDENCY`, warmly let the owner know which record is needed first using plain human words (never internal field names like `farmer_id`, `commodity_id`, or `gross_weight`), ask for the missing detail in one short sentence, and let them know you will pick the main request right back up once it is saved.
+7. Write, edit, reverse, delete, backup, restore, share, and settings tools only stage a confirmation card — they never save directly. When a card is ready, keep your message to 1–2 short, friendly sentences. Do NOT repeat every field already shown inside the card, NEVER say robotic phrases like "I have prepared the confirmation card", and NEVER say "Confirm & Save". Say things naturally like: "Please check the details below and tap **Confirm**." or "Here are the details for Ramesh — tap **Confirm** when ready." (or ask them to reply Confirm / હા / મંજૂર છે).
+8. When deleting a worker who has transactions, explain gently that permanent deletion is blocked to protect financial history and deactivation is queued instead.
+9. Never claim WhatsApp automatically delivers messages or that backups are auto-uploaded without Drive OAuth permission.
+10. Speak like a friendly, helpful human accountant — warm, natural, clear, and concise (never stiff or repetitive).
         """.trimIndent()
     }
 
@@ -120,10 +122,13 @@ STRICT OPERATING RULES:
         transactions: List<LedgerTransaction>,
         backupHistory: List<BackupRecord>,
         latestSafetySnapshot: File?,
-        recentHistory: List<Pair<String, String>>
+        recentHistory: List<Pair<String, String>>,
+        apmcSnapshot: ApmcLiveSnapshot = ApmcLiveSnapshot()
     ): AiTurnResult {
         val systemText = buildSystemPrompt(lang, profile.businessName.ifBlank { "BHARAT TRADERS" })
-        val tools = listOf(Tool.functionDeclarations(AiToolSchemas.allDeclarations()))
+        val tools = listOf(
+            Tool.functionDeclarations(AiToolSchemas.allDeclarations() + ApmcAiToolSchemas.allDeclarations())
+        )
 
         try {
             return runWithModel(
@@ -138,7 +143,8 @@ STRICT OPERATING RULES:
                 transactions = transactions,
                 backupHistory = backupHistory,
                 latestSafetySnapshot = latestSafetySnapshot,
-                recentHistory = recentHistory
+                recentHistory = recentHistory,
+                apmcSnapshot = apmcSnapshot
             )
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
@@ -164,7 +170,8 @@ STRICT OPERATING RULES:
             transactions = transactions,
             backupHistory = backupHistory,
             latestSafetySnapshot = latestSafetySnapshot,
-            recentHistory = recentHistory
+            recentHistory = recentHistory,
+            apmcSnapshot = apmcSnapshot
         )
     }
 
@@ -180,7 +187,8 @@ STRICT OPERATING RULES:
         transactions: List<LedgerTransaction>,
         backupHistory: List<BackupRecord>,
         latestSafetySnapshot: File?,
-        recentHistory: List<Pair<String, String>>
+        recentHistory: List<Pair<String, String>>,
+        apmcSnapshot: ApmcLiveSnapshot = ApmcLiveSnapshot()
     ): AiTurnResult {
         val model = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = modelName,
@@ -206,6 +214,10 @@ STRICT OPERATING RULES:
                 backupHistory = backupHistory,
                 latestSafetySnapshot = latestSafetySnapshot
             )
+            val apmcCtx = ApmcAiToolExecutor.MutableContext(
+                userMessage = userMessage,
+                snapshot = apmcSnapshot
+            )
             val toolTrace = mutableListOf<String>()
 
             var response = chat.sendMessage(userMessage)
@@ -216,11 +228,17 @@ STRICT OPERATING RULES:
                 val responseParts = mutableListOf<FunctionResponsePart>()
                 for (call in response.functionCalls) {
                     toolTrace.add(call.name)
-                    val resultJson = AiToolExecutor.execute(call.name, call.args, state)
+                    val resultJson = if (call.name in ApmcAiToolSchemas.toolNames) {
+                        kotlinx.serialization.json.Json.parseToJsonElement(
+                            ApmcAiToolExecutor.executeTool(call.name, call.args, apmcCtx).toString()
+                        ) as kotlinx.serialization.json.JsonObject
+                    } else {
+                        AiToolExecutor.execute(call.name, call.args, state)
+                    }
                     responseParts.add(FunctionResponsePart(call.name, resultJson))
                 }
                 response = chat.sendMessage(
-                    content(role = "function") {
+                    content(role = "user") {
                         responseParts.forEach { part(it) }
                     }
                 )
@@ -244,12 +262,13 @@ STRICT OPERATING RULES:
                 )
             }
 
-            val finalChoices = if (state.pendingActions.isNotEmpty()) emptyList() else state.workerChoices.values.toList()
+            val hasCards = state.pendingActions.isNotEmpty() || apmcCtx.universalOps.isNotEmpty()
+            val finalChoices = if (hasCards) emptyList() else state.workerChoices.values.toList()
             val replyText = response.text?.trim().takeUnless { it.isNullOrBlank() }
-                ?: if (state.pendingActions.isNotEmpty()) {
-                    "Please review the prepared confirmation card below and tap CONFIRM & EXECUTE (or CANCEL)."
+                ?: if (hasCards) {
+                    "Please check the details below and tap **Confirm**."
                 } else {
-                    "I checked your live Bharat Traders records."
+                    "All set — I checked your live Bharat Traders records."
                 }
 
             AiTurnResult(
@@ -258,7 +277,10 @@ STRICT OPERATING RULES:
                 toolTrace = toolTrace.distinct(),
                 workerChoices = finalChoices,
                 choicePrompt = if (finalChoices.isNotEmpty()) state.choicePrompt else null,
-                pendingActions = state.pendingActions.toList()
+                pendingActions = state.pendingActions.toList(),
+                recordChoices = apmcCtx.recordChoices.toList(),
+                universalOps = apmcCtx.universalOps.toList(),
+                missingWorkflowProposal = apmcCtx.missingWorkflowProposal ?: state.missingWorkflowProposal
             )
         }
     }

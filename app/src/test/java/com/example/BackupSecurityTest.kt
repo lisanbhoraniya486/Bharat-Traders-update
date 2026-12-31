@@ -48,7 +48,7 @@ class BackupSecurityTest {
         )
 
         val outer = JSONObject(encryptedJson)
-        assertEquals(2, outer.getInt("schemaVersion"))
+        assertEquals(3, outer.getInt("schemaVersion"))
         assertEquals(ownerId, outer.getString("ownerId"))
         assertEquals("AES-256-GCM", outer.getString("algorithm"))
         assertEquals(210_000, outer.getJSONObject("kdf").getInt("iterations"))
@@ -60,7 +60,7 @@ class BackupSecurityTest {
         val decoded = ExportService.decodeAndVerifyBackup(encryptedJson, ownerId, "StrongPassword123")
         assertTrue(decoded is ExportService.BackupDecodeResult.Success)
         val ok = decoded as ExportService.BackupDecodeResult.Success
-        assertEquals(2, ok.schemaVersion)
+        assertEquals(3, ok.schemaVersion)
         assertEquals(ownerId, ok.ownerId)
         assertEquals(1, ok.payload.getJSONArray("workers").length())
         assertEquals(1, ok.payload.getJSONArray("transactions").length())

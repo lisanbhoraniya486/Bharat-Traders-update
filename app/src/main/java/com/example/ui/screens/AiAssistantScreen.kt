@@ -11,6 +11,11 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +28,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,16 +40,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -65,6 +81,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,27 +91,49 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import com.example.data.i18n.ApmcStrings
 import com.example.data.i18n.tr
 import com.example.data.model.AiActionStatus
+import com.example.data.model.AiConversationRecord
 import com.example.data.model.AiMessage
+import com.example.data.model.AiMessageSyncStatus
 import com.example.data.model.AiPendingAction
 import com.example.data.model.AppLanguage
+import com.example.data.model.PendingWorkflow
+import com.example.data.model.UniversalPendingOp
+import com.example.data.model.WorkflowDependencyKind
 import com.example.data.util.MoneyUtil
 import com.example.ui.components.AiSpeechHelper
 import com.example.ui.components.BalanceText
 import com.example.ui.components.TxTypeBadge
+import com.example.ui.components.UniversalConfirmCard
+import com.example.ui.components.buildMarkdownAnnotatedString
 import com.example.ui.theme.Forest800
 import com.example.ui.theme.Gold300
 import com.example.ui.theme.Gold400
 import com.example.ui.theme.IbmPlexMonoFamily
 import com.example.ui.theme.LightCanvas
 import com.example.ui.theme.LocalBrandPalette
+import kotlinx.coroutines.delay
+
+private data class AiFloatingToastState(
+    val isError: Boolean,
+    val title: String?,
+    val body: String,
+    val onDismiss: () -> Unit
+)
 
 @Composable
 fun AiAssistantScreen(
@@ -108,13 +147,21 @@ fun AiAssistantScreen(
     onClearChat: () -> Unit,
     onConfirmAction: (String, AiPendingAction) -> Unit,
     onCancelAction: (String, String) -> Unit,
-    onSelectWorker: (String) -> Unit
+    onSelectWorker: (String) -> Unit,
+    conversations: List<AiConversationRecord> = emptyList(),
+    activeConversationId: String = "",
+    activeWorkflow: PendingWorkflow? = null,
+    onNewConversation: () -> Unit = {},
+    onSwitchConversation: (String) -> Unit = {},
+    onConfirmUniversalOp: (String, UniversalPendingOp) -> Unit = { _, _ -> },
+    onCancelUniversalOp: (String, String) -> Unit = { _, _ -> },
+    onClose: (() -> Unit)? = null
 ) {
     val palette = LocalBrandPalette.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var input by remember { mutableStateOf("") }
-    var voiceLang by remember { mutableStateOf(lang) }
+    var voiceLang by remember(lang) { mutableStateOf(lang) }
     var isListening by remember { mutableStateOf(false) }
     var voiceError by remember { mutableStateOf<String?>(null) }
     var ttsReady by remember { mutableStateOf(false) }
@@ -147,8 +194,8 @@ fun AiAssistantScreen(
         ttsRef = engine
         onDispose {
             try {
-                engine?.stop()
-                engine?.shutdown()
+                engine.stop()
+                engine.shutdown()
             } catch (_: Exception) {}
             ttsRef = null
             ttsReady = false
@@ -233,13 +280,73 @@ fun AiAssistantScreen(
         if (granted) startListening() else voiceError = tr(lang, "aiMicDenied")
     }
 
-    LaunchedEffect(messages.size, isThinking) {
+    var dismissedWorkflowToastKey by remember(activeConversationId) { mutableStateOf<String?>(null) }
+    var activeErrorBanner by remember(activeConversationId) { mutableStateOf<Pair<String, String>?>(null) }
+    var lastSeenErrorMsgId by remember(activeConversationId) {
+        mutableStateOf(messages.lastOrNull { !it.isUser && it.isError }?.id)
+    }
+
+    LaunchedEffect(messages.size, activeConversationId) {
+        val latest = messages.lastOrNull()
+        if (latest != null && !latest.isUser && latest.isError && latest.id != lastSeenErrorMsgId) {
+            lastSeenErrorMsgId = latest.id
+            activeErrorBanner = latest.id to latest.content
+        } else if (latest != null && !latest.isError && activeErrorBanner != null) {
+            activeErrorBanner = null
+        }
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().imePadding()) {
+    val topToast = remember(voiceError, activeErrorBanner, activeWorkflow, dismissedWorkflowToastKey) {
+        when {
+            !voiceError.isNullOrBlank() -> AiFloatingToastState(
+                isError = true,
+                title = null,
+                body = voiceError!!,
+                onDismiss = { voiceError = null }
+            )
+            activeErrorBanner != null -> AiFloatingToastState(
+                isError = true,
+                title = null,
+                body = activeErrorBanner!!.second,
+                onDismiss = { activeErrorBanner = null }
+            )
+            activeWorkflow != null -> {
+                val wfKey = "${activeWorkflow.workflowId}:${activeWorkflow.activeDependencyIndex}"
+                if (dismissedWorkflowToastKey == wfKey) {
+                    null
+                } else {
+                    val (wfTitle, wfBody) = WorkflowDependencyKind.formatWorkflowWarning(activeWorkflow)
+                    AiFloatingToastState(
+                        isError = false,
+                        title = wfTitle,
+                        body = wfBody,
+                        onDismiss = { dismissedWorkflowToastKey = wfKey }
+                    )
+                }
+            }
+            else -> null
+        }
+    }
+
+    val rootModifier = if (onClose != null) {
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    } else {
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .imePadding()
+    }
+
+    Box(modifier = rootModifier) {
+        Column(modifier = Modifier.fillMaxSize()) {
         // Header strip
         Surface(
             color = palette.surface,
@@ -249,7 +356,9 @@ fun AiAssistantScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -263,12 +372,19 @@ fun AiAssistantScreen(
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Gold300, modifier = Modifier.size(18.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(tr(lang, "aiAccountantTitle"), style = MaterialTheme.typography.titleMedium, color = palette.ink, maxLines = 1)
+                        Text(
+                            tr(lang, "aiAccountantTitle"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             tr(lang, "aiSafetyNote"),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.muted,
-                            maxLines = 2
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -298,11 +414,70 @@ fun AiAssistantScreen(
                             Icon(Icons.Rounded.DeleteSweep, contentDescription = tr(lang, "aiClearChat"), tint = palette.muted)
                         }
                     }
+                    if (onClose != null) {
+                        IconButton(
+                            onClick = {
+                                stopSpeaking()
+                                onClose()
+                            },
+                            modifier = Modifier.testTag("ai_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = tr(lang, "close"),
+                                tint = palette.ink
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Messages list
+        // Persistent conversation switcher + New Chat chip
+        Surface(
+            color = palette.surfaceElevated,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item(key = "new_chat_chip") {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            stopSpeaking()
+                            onNewConversation()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(ApmcStrings.tr(lang, "newChat"), maxLines = 1) },
+                        modifier = Modifier.testTag("ai_new_chat_chip")
+                    )
+                }
+                items(conversations.take(15), key = { it.id }) { conv ->
+                    val isSelected = conv.id == activeConversationId
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            stopSpeaking()
+                            onSwitchConversation(conv.id)
+                        },
+                        label = {
+                            Text(
+                                text = conv.title.ifBlank { ApmcStrings.tr(lang, "chat") }.take(24),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.testTag("ai_conv_chip_${conv.id}")
+                    )
+                }
+            }
+        }
+
+        // Messages list (warnings/errors float cleanly at top instead of sticking inside header)
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -365,6 +540,8 @@ fun AiAssistantScreen(
                     onPickChoice = { choice -> onSendMessage("Use worker ${choice.fullName} (${choice.workerCode})") },
                     onConfirmAction = { act -> onConfirmAction(msg.id, act) },
                     onCancelAction = { actId -> onCancelAction(msg.id, actId) },
+                    onConfirmUniversalOp = { op -> onConfirmUniversalOp(msg.id, op) },
+                    onCancelUniversalOp = { opId -> onCancelUniversalOp(msg.id, opId) },
                     onSelectWorker = onSelectWorker
                 )
             }
@@ -396,9 +573,6 @@ fun AiAssistantScreen(
                         )
                     }
                 }
-                if (!voiceError.isNullOrBlank()) {
-                    Text(voiceError!!, style = MaterialTheme.typography.labelSmall, color = palette.danger)
-                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(
                         onClick = {
@@ -422,7 +596,12 @@ fun AiAssistantScreen(
                         value = input,
                         onValueChange = { input = it },
                         placeholder = { Text(tr(lang, "aiAccountantPlaceholder"), maxLines = 1) },
-                        maxLines = 3,
+                        singleLine = false,
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Default
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = palette.forestPrimary,
@@ -455,6 +634,77 @@ fun AiAssistantScreen(
             }
         }
     }
+
+        // Floating dismissible top toast for warnings (amber) & errors (red)
+        AnimatedVisibility(
+            visible = topToast != null,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(2f)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("ai_floating_top_toast")
+        ) {
+            topToast?.let { toast ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (toast.isError) palette.dangerBg else palette.goldSoft,
+                    border = BorderStroke(
+                        1.dp,
+                        if (toast.isError) palette.danger.copy(alpha = 0.55f) else Gold400
+                    ),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (toast.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = if (toast.isError) palette.danger else palette.goldText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (!toast.title.isNullOrBlank()) {
+                                Text(
+                                    text = toast.title,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (toast.isError) palette.danger else palette.goldText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = toast.body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (toast.isError) palette.danger else palette.ink,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = toast.onDismiss,
+                            modifier = Modifier.testTag("ai_floating_toast_close")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = tr(lang, "close"),
+                                tint = if (toast.isError) palette.danger else palette.goldText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -467,9 +717,21 @@ private fun AiMessageBubble(
     onPickChoice: (com.example.data.model.AiWorkerChoice) -> Unit,
     onConfirmAction: (AiPendingAction) -> Unit,
     onCancelAction: (String) -> Unit,
+    onConfirmUniversalOp: (UniversalPendingOp) -> Unit,
+    onCancelUniversalOp: (String) -> Unit,
     onSelectWorker: (String) -> Unit
 ) {
     val palette = LocalBrandPalette.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(msg.id) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800L)
+            copied = false
+        }
+    }
+
     Column(
         horizontalAlignment = if (msg.isUser) Alignment.End else Alignment.Start,
         modifier = Modifier.fillMaxWidth()
@@ -490,15 +752,48 @@ private fun AiMessageBubble(
             modifier = Modifier.widthIn(max = 330.dp)
         ) {
             Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = msg.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = when {
-                        msg.isUser -> LightCanvas
-                        msg.isError -> palette.danger
-                        else -> palette.ink
+                val bodyColor = when {
+                    msg.isUser -> LightCanvas
+                    msg.isError -> palette.danger
+                    else -> palette.ink
+                }
+                val selectionColors = remember(msg.isUser, palette.forestPrimary) {
+                    if (msg.isUser) {
+                        TextSelectionColors(
+                            handleColor = Gold300,
+                            backgroundColor = Gold300.copy(alpha = 0.28f)
+                        )
+                    } else {
+                        TextSelectionColors(
+                            handleColor = palette.forestPrimary,
+                            backgroundColor = palette.forestPrimary.copy(alpha = 0.20f)
+                        )
                     }
-                )
+                }
+                CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                    SelectionContainer {
+                        if (msg.isUser) {
+                            Text(
+                                text = msg.content,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = bodyColor
+                            )
+                        } else {
+                            val formattedContent = remember(msg.content, palette.forestSoft, palette.forestPrimary) {
+                                buildMarkdownAnnotatedString(
+                                    raw = msg.content,
+                                    codeBackground = palette.forestSoft,
+                                    codeForeground = palette.forestPrimary
+                                )
+                            }
+                            Text(
+                                text = formattedContent,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = bodyColor
+                            )
+                        }
+                    }
+                }
                 if (msg.toolTrace.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(msg.toolTrace) { tool ->
@@ -513,22 +808,76 @@ private fun AiMessageBubble(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = listOfNotNull(msg.dataPeriod, msg.timestamp).filter { it.isNotBlank() }.joinToString(" • "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (msg.isUser) Gold300 else palette.subtle
-                    )
-                    if (!msg.isUser && !msg.isError) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = listOfNotNull(msg.dataPeriod, msg.timestamp).filter { it.isNotBlank() }.joinToString(" • "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (msg.isUser) Gold300 else palette.subtle
+                        )
+                        val syncIcon = when (msg.syncStatus) {
+                            AiMessageSyncStatus.PENDING -> Icons.Rounded.CloudQueue
+                            AiMessageSyncStatus.FAILED -> Icons.Rounded.ErrorOutline
+                            AiMessageSyncStatus.SYNCED -> Icons.Rounded.CloudDone
+                        }
+                        val syncTint = when {
+                            msg.syncStatus == AiMessageSyncStatus.FAILED -> palette.danger
+                            msg.syncStatus == AiMessageSyncStatus.PENDING -> if (msg.isUser) Gold300 else palette.goldText
+                            else -> if (msg.isUser) Gold300.copy(alpha = 0.7f) else palette.subtle
+                        }
+                        val syncLabel = when (msg.syncStatus) {
+                            AiMessageSyncStatus.PENDING -> "Pending"
+                            AiMessageSyncStatus.FAILED -> "Failed"
+                            AiMessageSyncStatus.SYNCED -> "Synced"
+                        }
+                        Icon(
+                            imageVector = syncIcon,
+                            contentDescription = "Message sync status: $syncLabel",
+                            tint = syncTint,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (copied) {
+                            Text(
+                                text = ApmcStrings.tr(lang, "copied"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (msg.isUser) Gold300 else palette.credit,
+                                modifier = Modifier.padding(end = 2.dp)
+                            )
+                        }
                         IconButton(
-                            onClick = onToggleSpeak,
-                            modifier = Modifier.testTag("ai_msg_speak_btn")
+                            onClick = {
+                                clipboard.setText(AnnotatedString(msg.content))
+                                copied = true
+                            },
+                            modifier = Modifier.testTag("ai_msg_copy_btn")
                         ) {
                             Icon(
-                                imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = if (isSpeaking) "Stop speaking" else "Listen to answer",
-                                tint = if (isSpeaking) palette.danger else palette.forestPrimary,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = ApmcStrings.tr(lang, "copyMessage"),
+                                tint = if (copied) {
+                                    if (msg.isUser) Gold300 else palette.credit
+                                } else {
+                                    if (msg.isUser) Gold300.copy(alpha = 0.85f) else palette.muted
+                                },
+                                modifier = Modifier.size(16.dp)
                             )
+                        }
+                        if (!msg.isUser && !msg.isError) {
+                            IconButton(
+                                onClick = onToggleSpeak,
+                                modifier = Modifier.testTag("ai_msg_speak_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = if (isSpeaking) "Stop speaking" else "Listen to answer",
+                                    tint = if (isSpeaking) palette.danger else palette.forestPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -565,7 +914,7 @@ private fun AiMessageBubble(
             }
         }
 
-        // Interactive Confirmation Action Cards (All 13 types)
+        // Interactive Confirmation Action Cards (All 13 legacy worker types)
         msg.pendingActions.forEach { act ->
             Spacer(modifier = Modifier.height(8.dp))
             AiActionCardView(
@@ -576,6 +925,20 @@ private fun AiMessageBubble(
                 onCancel = { onCancelAction(act.actionId) },
                 onSelectWorker = onSelectWorker
             )
+        }
+
+        // Universal APMC Confirmation Cards (10-min expiry, idempotent, workflow-aware)
+        msg.universalOps.forEach { op ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(modifier = Modifier.fillMaxWidth().padding(end = 12.dp)) {
+                UniversalConfirmCard(
+                    op = op,
+                    lang = lang,
+                    busy = busyActionId == op.operationId,
+                    onConfirm = { onConfirmUniversalOp(op) },
+                    onCancel = { onCancelUniversalOp(op.operationId) }
+                )
+            }
         }
     }
 }
@@ -813,7 +1176,7 @@ private fun AiActionCardView(
                         else {
                             Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("CONFIRM & EXECUTE")
+                            Text(tr(lang, "aiConfirmSaveBtn"))
                         }
                     }
                     OutlinedButton(
@@ -824,7 +1187,7 @@ private fun AiActionCardView(
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("CANCEL")
+                        Text(ApmcStrings.tr(lang, "cancel"))
                     }
                 }
             } else {

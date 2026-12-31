@@ -5,6 +5,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +45,7 @@ import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +86,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.firebase.AuthManager
 import com.example.data.firebase.SignInResult
+import com.example.data.i18n.ApmcStrings
 import com.example.data.i18n.tr
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppTheme
@@ -92,6 +99,8 @@ import com.example.data.model.ToastType
 import com.example.data.model.TransactionType
 import com.example.data.model.Worker
 import com.example.data.repository.AiAccountantRepository
+import com.example.data.repository.AiChatRepository
+import com.example.data.repository.ApmcRepository
 import com.example.data.repository.LedgerRepository
 import com.example.data.util.MoneyUtil
 import com.example.data.util.PreferencesStore
@@ -112,6 +121,7 @@ import com.example.ui.screens.SignedOutScreen
 import com.example.ui.screens.TransactionsScreen
 import com.example.ui.screens.WorkerLedgerScreen
 import com.example.ui.screens.WorkersScreen
+import com.example.ui.screens.apmc.ApmcHubScreen
 import com.example.ui.theme.BharatTradersTheme
 import com.example.ui.theme.Forest700
 import com.example.ui.theme.Forest800
@@ -122,6 +132,7 @@ import com.example.ui.theme.Gold400
 import com.example.ui.theme.LightCanvas
 import com.example.ui.theme.LocalBrandPalette
 import com.example.viewmodel.AiAccountantViewModel
+import com.example.viewmodel.ApmcViewModel
 import com.example.viewmodel.LedgerViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -293,6 +304,21 @@ private fun AuthenticatedAppShell(
         }
     )
 
+    val apmcVm: ApmcViewModel = viewModel(
+        key = "apmc_${user.uid}",
+        factory = viewModelFactory {
+            initializer {
+                ApmcViewModel(
+                    uid = user.uid,
+                    repo = ApmcRepository(appContext),
+                    appContext = appContext
+                )
+            }
+        }
+    )
+
+    val chatRepo = remember(appContext) { AiChatRepository(appContext) }
+
     val aiVm: AiAccountantViewModel = viewModel(
         key = "ai_${user.uid}",
         factory = viewModelFactory {
@@ -302,7 +328,9 @@ private fun AuthenticatedAppShell(
                     ledgerVm = ledgerVm,
                     appContext = appContext,
                     onChangeLang = onChangeLang,
-                    onChangeTheme = onChangeTheme
+                    onChangeTheme = onChangeTheme,
+                    apmcVm = apmcVm,
+                    chatRepo = chatRepo
                 )
             }
         }
@@ -323,6 +351,9 @@ private fun AuthenticatedAppShell(
     val aiMessages by aiVm.messages.collectAsStateWithLifecycle()
     val aiThinking by aiVm.isThinking.collectAsStateWithLifecycle()
     val aiBusyActionId by aiVm.busyActionId.collectAsStateWithLifecycle()
+    val aiConversations by aiVm.conversations.collectAsStateWithLifecycle()
+    val aiActiveConvId by aiVm.activeConversationId.collectAsStateWithLifecycle()
+    val aiActiveWorkflow by aiVm.activeWorkflow.collectAsStateWithLifecycle()
 
     val profile = (profileState as? DataUiState.Success)?.data ?: BusinessProfile(
         ownerId = user.uid,
@@ -334,6 +365,7 @@ private fun AuthenticatedAppShell(
     val transactions = (txState as? DataUiState.Success)?.data ?: emptyList()
 
     var currentTab by remember { mutableStateOf(NavTab.DASHBOARD) }
+    var showAiOverlay by remember { mutableStateOf(false) }
     var selectedWorkerId by remember { mutableStateOf<String?>(null) }
 
     // Modal state
@@ -352,10 +384,14 @@ private fun AuthenticatedAppShell(
         ?: (txState as? DataUiState.Error)?.message
         ?: (profileState as? DataUiState.Error)?.message
 
-    BackHandler(enabled = currentTab != NavTab.DASHBOARD) {
-        currentTab = when (currentTab) {
-            NavTab.WORKER_LEDGER -> NavTab.WORKERS
-            else -> NavTab.DASHBOARD
+    BackHandler(enabled = showAiOverlay || currentTab != NavTab.DASHBOARD) {
+        if (showAiOverlay) {
+            showAiOverlay = false
+        } else {
+            currentTab = when (currentTab) {
+                NavTab.WORKER_LEDGER -> NavTab.WORKERS
+                else -> NavTab.DASHBOARD
+            }
         }
     }
 
@@ -374,6 +410,7 @@ private fun AuthenticatedAppShell(
             NavEntry(NavTab.DASHBOARD, "dashboard", Icons.Rounded.Dashboard, "rail_home"),
             NavEntry(NavTab.WORKERS, "workers", Icons.Rounded.Groups, "rail_workers"),
             NavEntry(NavTab.TRANSACTIONS, "transactions", Icons.AutoMirrored.Rounded.ReceiptLong, "rail_ledger"),
+            NavEntry(NavTab.APMC, "apmcHub", Icons.Rounded.Storefront, "rail_apmc"),
             NavEntry(NavTab.REPORTS, "reports", Icons.Rounded.Assessment, "rail_reports"),
             NavEntry(NavTab.BACKUP, "driveBackup", Icons.Rounded.CloudUpload, "rail_backup"),
             NavEntry(NavTab.AI, "aiAssistant", Icons.Rounded.AutoAwesome, "rail_ai"),
@@ -457,10 +494,21 @@ private fun AuthenticatedAppShell(
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                         sideItems.forEach { entry ->
-                            val selected = currentTab == entry.tab ||
-                                (entry.tab == NavTab.WORKERS && currentTab == NavTab.WORKER_LEDGER)
+                            val selected = if (entry.tab == NavTab.AI) {
+                                showAiOverlay
+                            } else {
+                                !showAiOverlay && (currentTab == entry.tab ||
+                                    (entry.tab == NavTab.WORKERS && currentTab == NavTab.WORKER_LEDGER))
+                            }
                             Surface(
-                                onClick = { currentTab = entry.tab },
+                                onClick = {
+                                    if (entry.tab == NavTab.AI) {
+                                        showAiOverlay = true
+                                    } else {
+                                        showAiOverlay = false
+                                        currentTab = entry.tab
+                                    }
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) Forest700 else Color.Transparent,
                                 border = if (selected) BorderStroke(1.dp, Gold400.copy(alpha = 0.45f)) else null,
@@ -478,7 +526,7 @@ private fun AuthenticatedAppShell(
                                     )
                                     Spacer(Modifier.width(12.dp))
                                     Text(
-                                        text = tr(lang, entry.labelKey),
+                                        text = if (entry.tab == NavTab.APMC) ApmcStrings.tr(lang, "apmcHub") else tr(lang, entry.labelKey),
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         ),
@@ -665,7 +713,7 @@ private fun AuthenticatedAppShell(
                     }
                 },
                 floatingActionButton = {
-                    if (currentTab !in listOf(NavTab.AI, NavTab.BACKUP, NavTab.SETTINGS)) {
+                    if (currentTab !in listOf(NavTab.AI, NavTab.BACKUP, NavTab.SETTINGS, NavTab.APMC)) {
                         FloatingActionButton(
                             onClick = {
                                 val targetWorker = if (currentTab == NavTab.WORKER_LEDGER) selectedWorkerId else null
@@ -694,7 +742,9 @@ private fun AuthenticatedAppShell(
                             workers = workers,
                             transactions = transactions,
                             lang = lang,
-                            onNavigate = { currentTab = it },
+                            onNavigate = { target ->
+                                if (target == NavTab.AI) showAiOverlay = true else currentTab = target
+                            },
                             onOpenAddWorker = ::openAddWorker,
                             onOpenAddTx = { type -> openAddTx(null, type) },
                             onSelectWorker = ::openWorkerLedger
@@ -765,11 +815,20 @@ private fun AuthenticatedAppShell(
                             auditLogs = auditLogs,
                             backupHistory = backupHistory,
                             lang = lang,
+                            apmcSnapshot = apmcVm.currentBackupSnapshot(),
+                            existingApmcIds = apmcVm.existingIdsByCollection(),
                             onRecordBackup = { fileName, encrypted, checksum, status, err, driveFileId, driveFolderId ->
                                 ledgerVm.recordBackup(fileName, encrypted, checksum, status, err, driveFileId, driveFolderId)
                             },
                             onRestoreJson = { json, pass, done ->
-                                ledgerVm.restoreFromJson(json, pass, done)
+                                ledgerVm.restoreFromJson(
+                                    rawJson = json,
+                                    passphrase = pass,
+                                    apmcSnapshot = apmcVm.currentBackupSnapshot(),
+                                    existingApmcIds = apmcVm.existingIdsByCollection(),
+                                    onRestoreApmc = { apmcObj -> apmcVm.restoreApmcFromPayload(apmcObj) },
+                                    onDone = done
+                                )
                             },
                             onUpdateSchedule = { freq ->
                                 ledgerVm.updateProfile(
@@ -779,23 +838,13 @@ private fun AuthenticatedAppShell(
                             }
                         )
 
-                        NavTab.AI -> AiAssistantScreen(
-                            messages = aiMessages,
-                            isThinking = aiThinking,
-                            busyActionId = aiBusyActionId,
-                            lang = lang,
-                            autoSpeak = aiAutoSpeak,
-                            onToggleAutoSpeak = onToggleAutoSpeak,
-                            onSendMessage = { msg -> aiVm.sendMessage(msg, lang) },
-                            onClearChat = { aiVm.clearChat() },
-                            onConfirmAction = { msgId, action ->
-                                aiVm.confirmAction(context, msgId, action, lang)
-                            },
-                            onCancelAction = { msgId, actId ->
-                                aiVm.cancelAction(msgId, actId)
-                            },
-                            onSelectWorker = ::openWorkerLedger
+                        NavTab.APMC -> ApmcHubScreen(
+                            apmcVm = apmcVm,
+                            profile = profile,
+                            lang = lang
                         )
+
+                        NavTab.AI -> Unit
 
                         NavTab.SETTINGS -> SettingsScreen(
                             profile = profile,
@@ -834,8 +883,8 @@ private fun AuthenticatedAppShell(
             }
         }
 
-        // Left-edge draggable Bharat AI button (hidden while inside AI view)
-        if (currentTab != NavTab.AI) {
+        // Left-edge draggable Bharat AI button (hidden while overlay is open)
+        if (!showAiOverlay) {
             val yOffsetPx = (containerHeightPx * dragFraction).roundToInt()
             DraggableAiButton(
                 onDragDeltaY = { dy ->
@@ -845,11 +894,64 @@ private fun AuthenticatedAppShell(
                         onSaveAiBtnY(next)
                     }
                 },
-                onClick = { currentTab = NavTab.AI },
+                onClick = { showAiOverlay = true },
                 contentDescription = tr(lang, "aiAssistant"),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .offset { IntOffset(x = 8, y = yOffsetPx) }
+            )
+        }
+
+        // Full-screen Gemini AI Accountant overlay (sits on top of header, nav bar, rail, and FAB)
+        AnimatedVisibility(
+            visible = showAiOverlay,
+            enter = slideInVertically(initialOffsetY = { it / 12 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 12 }) + fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            AiAssistantScreen(
+                messages = aiMessages,
+                isThinking = aiThinking,
+                busyActionId = aiBusyActionId,
+                lang = lang,
+                autoSpeak = aiAutoSpeak,
+                onToggleAutoSpeak = onToggleAutoSpeak,
+                onSendMessage = { msg -> aiVm.sendMessage(msg, lang) },
+                onClearChat = { aiVm.clearChat() },
+                onConfirmAction = { msgId, action ->
+                    aiVm.confirmAction(context, msgId, action, lang)
+                },
+                onCancelAction = { msgId, actId ->
+                    aiVm.cancelAction(msgId, actId)
+                },
+                onSelectWorker = { workerId ->
+                    showAiOverlay = false
+                    openWorkerLedger(workerId)
+                },
+                conversations = aiConversations,
+                activeConversationId = aiActiveConvId,
+                activeWorkflow = aiActiveWorkflow,
+                onNewConversation = { aiVm.startNewConversation() },
+                onSwitchConversation = { convId -> aiVm.switchConversation(convId) },
+                onConfirmUniversalOp = { msgId, op ->
+                    aiVm.confirmUniversalOp(msgId, op, lang)
+                },
+                onCancelUniversalOp = { msgId, opId ->
+                    aiVm.cancelUniversalOp(msgId, opId)
+                },
+                onClose = { showAiOverlay = false }
+            )
+        }
+
+        // Keep toasts visible above the full-screen AI overlay as well
+        if (showAiOverlay && toasts.isNotEmpty()) {
+            ToastStack(
+                items = toasts,
+                onDismiss = { ledgerVm.dismissToast(it) },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 10.dp)
             )
         }
     }
